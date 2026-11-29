@@ -40,12 +40,14 @@ export function createPcmBuffer(onOverflow, maxBytes = MAX_BUFFER_BYTES) {
         onOverflow();
       }
     },
-    open() {
+    open(onFirstPull) {
       disconnect();
       let owner;
       return new ReadableStream({
         start(controller) { owner = receiver = controller; },
         pull(controller) {
+          onFirstPull?.();
+          onFirstPull = undefined;
           if (frames.length) controller.enqueue(readFrame());
           else if (finished) disconnect();
           else waiting = true;

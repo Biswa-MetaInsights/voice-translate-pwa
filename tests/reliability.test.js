@@ -175,6 +175,28 @@ test('speech-token timeout covers JSON body after headers',async()=>{
   assert.ok(timeout,'timeout must remain active until token JSON finishes');
   timeout.fn();await run('listening');assert.equal(signal.aborted,true);
 });
+test('selecting a source prepares one token, then listening consumes it only once',async()=>{
+  const calls=[];
+  const {run}=app({fetch:async(url)=>{
+    calls.push(url);
+    return {ok:true,json:async()=>({token:'token-'+calls.length,expiresAt:Date.now()/1000+60})};
+  }});
+  await run("setAudioSource('mic')");
+  await run("setAudioSource('mic')");
+  assert.equal((await run('speechTokenForSession(speechTokenUrl(),new AbortController().signal)')).token,'token-1');
+  assert.equal(calls.length,1);
+  assert.equal((await run('speechTokenForSession(speechTokenUrl(),new AbortController().signal)')).token,'token-2');
+});
+
+test('a dropped translation request retries without losing the resulting translation',async()=>{
+  let attempts=0;
+  const result=await requestTranslation({text:'Bonjour',targetLanguage:'en-US'},{fetchImpl:async()=>{
+    if(++attempts===1)throw new TypeError('Load failed');
+    return new Response(JSON.stringify({translation:'Hello',targetLanguage:'en-US'}));
+  }});
+  assert.equal(attempts,2);
+  assert.equal(result.translation,'Hello');
+});
 test('old speech failure cannot mark a new session as microphone blocked',async()=>{
   const clock=fakeTimers();let closeOld;
   const {run,context}=app({...clock,navigator:{onLine:true,mediaDevices:{getUserMedia(){}}},console:{log(){},warn(){},error(){}},
@@ -685,6 +707,9 @@ test('finishing an empty microphone stream releases a waiting reader', async () 
 
 test('conversation drains captured PCM through realtime transcription and keeps the final words', async () => {
   let processor, pcmBytes = 0, stopped = 0, hint;
+  const clock=fakeTimers();
+  let releaseToken, tokenRequests=0;
+  const tokenReady=new Promise(resolve=>{releaseToken=resolve});
   const track = {readyState:'live', addEventListener(){}, stop(){ this.readyState='ended'; stopped++; }};
   const stream = {getTracks:()=>[track], getAudioTracks:()=>[track]};
   const node = () => ({connect(){}, disconnect(){}});
@@ -699,10 +724,14 @@ test('conversation drains captured PCM through realtime transcription and keeps 
   }
   const translated = [];
   const fixture = app({
+    ...clock,
     navigator:{onLine:true, mediaDevices:{getUserMedia:async()=>stream}},
     window:{addEventListener(){}, AudioContext},
     createGateway:()=>({transcriptionModel:()=>({})}),
-    fetch:async()=>({ok:true, json:async()=>({token:'mock', model:WHISPER_MODEL})}),
+    fetch:async()=>{
+      if(++tokenRequests===1)await tokenReady;
+      return {ok:true,json:async()=>({token:'mock',model:WHISPER_MODEL})};
+    },
     streamTranscribe:({audio, providerOptions}) => ({
       async *fullStream() {
         hint = providerOptions.openai.language;
@@ -739,9 +768,12 @@ test('conversation drains captured PCM through realtime transcription and keeps 
   speaker.onclick();
   await tick();
   processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(480).fill(0.1)}});
-  await tick();
-  assert.match(visibleTurns(doc).map(turn => turn.textContent).join(' '), /الموعد الساعة/);
   speaker.onclick();
+  await tick();
+  assert.equal(pcmBytes,0,'speech still waits for the token');
+  assert.ok([...clock.timers.values()].filter(timer=>timer.ms===12000).length>=2,
+    'early finish must allow time for the buffered audio to reach the service');
+  releaseToken();
   await tick();
   assert.equal(hint, 'ar');
   assert.equal(pcmBytes, 960);

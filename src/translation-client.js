@@ -56,10 +56,30 @@ export async function requestTranslation(payload,{signal,onProgress=()=>{},fetch
   if(signal?.aborted)abort();else signal?.addEventListener('abort',abort,{once:true});
   const timer=setTimeout(abort,23_000);
   try{
-  const response=await fetchImpl('/api/translate',{
-    method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
-    body:JSON.stringify({...payload,stream:true})
-  });
+    const options={
+      method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+      body:JSON.stringify({...payload,stream:true})
+    };
+    for(let attempt=0;;attempt++){
+      controller.signal.throwIfAborted();
+      try{
+        const response=await fetchImpl('/api/translate',options);
+        if(attempt===0&&[502,503,504].includes(response.status)){
+          void response.body?.cancel().catch(()=>{});
+          continue;
+        }
+        return await readTranslationResponse(response,payload,onProgress);
+      }catch(error){
+        controller.signal.throwIfAborted();
+        // A dropped connection can interrupt the body after headers arrive.
+        // Progress is a replaceable draft. Only the final result is committed.
+        if(attempt!==0||!(error instanceof TypeError))throw error;
+      }
+    }
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort)}
+}
+
+async function readTranslationResponse(response,payload,onProgress) {
   if(!response.ok){const data=await response.json().catch(()=>({}));throw new Error(data.error||'Translation failed')}
   if(!response.headers.get('content-type')?.includes('application/x-ndjson')){
     const result=await response.json();
@@ -90,5 +110,4 @@ export async function requestTranslation(payload,{signal,onProgress=()=>{},fetch
     if(result.targetLanguage&&result.targetLanguage!==payload.targetLanguage)throw new Error('Translation language changed during the request');
     return result;
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
-  }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort)}
 }
