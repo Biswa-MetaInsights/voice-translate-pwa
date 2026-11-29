@@ -1,0 +1,19 @@
+services:
+  voicetranslator:
+    build: .
+    restart: unless-stopped
+    init: true
+    env_file: .env.hetzner
+    environment:
+      VOICE_LIVE_TRANSCRIBE: "1"
+      TRUST_VT_REVERSE_PROXY: "1"
+    ports:
+      - "127.0.0.1:${VT_HOST_PORT:-18780}:8780"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8780/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

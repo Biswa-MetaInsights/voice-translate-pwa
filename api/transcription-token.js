@@ -80,7 +80,7 @@ export default async function handler(req, res) {
 
     const gateway = createGateway({ apiKey: credential.apiKey });
     const requested = new URL(req.url || '/', 'http://localhost').searchParams.get('model');
-    let model = process.env.VERCEL_ENV === 'preview' && requested !== 'whisper'
+    let model = (process.env.VERCEL_ENV === 'preview' || process.env.VOICE_LIVE_TRANSCRIBE === '1') && requested !== 'whisper'
       ? LIVE_TRANSCRIBE_MODEL : WHISPER_MODEL;
     const issueToken = () => gateway.experimental_transcription.getToken({ model });
     let session;
