@@ -53,6 +53,7 @@ async function resolveGatewayCredential() {
 }
 
 export default async function handler(req, res) {
+  const startedAt = Date.now();
   res.setHeader('Cache-Control', 'no-store');
 
   if (req.method !== 'POST') {
@@ -91,7 +92,7 @@ export default async function handler(req, res) {
       model = WHISPER_MODEL;
       session = await issueToken();
     }
-    const { token, url } = session;
+    const { token, url, expiresAt } = session;
 
     if (!token) {
       console.error('AI Gateway returned no transcription token', { authSource: credential.source });
@@ -103,7 +104,8 @@ export default async function handler(req, res) {
     }
 
     console.log('Realtime transcription token created', { authSource: credential.source });
-    return res.status(200).json({ token, url, model });
+    res.setHeader('Server-Timing', 'speech_token;dur=' + (Date.now() - startedAt));
+    return res.status(200).json({ token, url, model, ...(expiresAt ? { expiresAt } : {}) });
   } catch (error) {
     const info = safeError(error);
     console.error('Failed to create transcription token:', info);

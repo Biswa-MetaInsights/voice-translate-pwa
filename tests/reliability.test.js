@@ -8,6 +8,7 @@ import {OrderedTranslationQueue,requestTranslation,splitPhrases} from '../src/tr
 import {shouldRecover} from '../src/audio-health.js';
 import {LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,speechProviderOptions} from '../lib/speech-models.js';
 import {createPcmBuffer} from '../src/pcm-buffer.js';
+import {requestSpeechToken} from '../src/speech-token.js';
 import {guessSourceLanguage} from '../src/source-language.js';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const twoPerson=readFileSync(new URL('../src/two-person-conversation.js',import.meta.url),'utf8')
@@ -19,6 +20,7 @@ function app(extra={}){
   const context=vm.createContext({document,navigator:{onLine:true,mediaDevices:{}},window:{addEventListener(){}},
     localStorage:{getItem(){return null},setItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,console,AbortController,
     createLiveText,OrderedTranslationQueue,requestTranslation:async()=>({translation:'Hello'}),splitPhrases,shouldRecover,speechProviderOptions,createPcmBuffer,guessSourceLanguage,LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,URLSearchParams,performance,...extra});
+  context.requestSpeechToken=(url,options)=>requestSpeechToken(url,{...options,fetchImpl:context.fetch});
   vm.runInContext(frontend,context);return {context,document,run:code=>vm.runInContext(code,context)};
 }
 
@@ -241,7 +243,7 @@ test('overlapping realtime segments stay visible and commit in order across a so
         yield {type:'transcript-partial',id:'fourth',text:'Merci beaucoup'};
         buffer.push(Uint8Array.of(12));
         await reader.cancel();
-        yield {type:'error',error:new Error('Socket disconnected')};
+        yield {type:'error',error:new Error('Load failed')};
       }else{
         assert.equal((await reader.read()).value[0],12);
         yield {type:'transcript-final',id:'fresh',text:'À demain.'};
@@ -259,11 +261,70 @@ test('overlapping realtime segments stay visible and commit in order across a so
     wantsListening=true;var started=startListening()`);
   await run('started');
   assert.equal(document.getElementById('transcript').textContent,'Bonjour. Comment allez-vous ? Bien. Merci beaucoup');
+  assert.equal(run('diagnosticState.realtime'),'recovering');
+  assert.equal(run('diagnosticState.error'),'');
   await run('startListening(true)');
   assert.equal(document.getElementById('transcript').textContent,'Bonjour. Comment allez-vous ? Bien. Merci beaucoup À demain.');
   assert.equal(captures,1);
   assert.equal(connections,2);
   await run('stopListening()');
+});
+
+test('exhausted speech recovery stays visible and uses a helpful message',()=>{
+  const {run,document}=app();
+  run('wantsListening=true;reconnectAttempts=MAX_RECONNECTS;scheduleReconnect()');
+  assert.equal(run('diagnosticState.realtime'),'error');
+  assert.match(run('diagnosticState.error'),/could not reconnect/);
+  assert.equal(document.getElementById('diagnostic').classList.contains('show'),true);
+});
+
+test('noisy-room capture stays audible until the filter outputs audio and survives reconnect',async()=>{
+  const clock=fakeTimers();
+  const sourceEdges=new Set(),filterEdges=new Set(),analyserEdges=new Set();
+  const source={connect:node=>sourceEdges.add(node),disconnect:node=>node?sourceEdges.delete(node):sourceEdges.clear()};
+  const processor={connect(){},disconnect(){}};
+  const mute={gain:{value:1},connect(){},disconnect(){}};
+  let filterOutput=0,destroyed=0,stopped=0;
+  const analyser={fftSize:256,connect:node=>analyserEdges.add(node),disconnect:node=>node?analyserEdges.delete(node):analyserEdges.clear(),
+    getFloatTimeDomainData:samples=>samples.fill(filterOutput)};
+  const filter={connect:node=>filterEdges.add(node),disconnect:()=>filterEdges.clear(),destroy:()=>destroyed++};
+  const track={readyState:'live',addEventListener(){},stop(){stopped++}};
+  const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+  class Context{
+    constructor(options){this.sampleRate=options.sampleRate;this.state='running'}
+    createMediaStreamSource(){return source}
+    createScriptProcessor(){return processor}
+    createGain(){return mute}
+    createAnalyser(){return analyser}
+    async close(){this.state='closed'}
+  }
+  const {run,document}=app({...clock,setInterval:clock.setTimeout,clearInterval:clock.clearTimeout,
+    window:{addEventListener(){},AudioContext:Context},
+    navigator:{onLine:true,mediaDevices:{getUserMedia:async()=>stream}},
+    createNoiseReduction:async()=>filter,
+  });
+  document.getElementById('audioProfile').value='noisy';
+  await run('wantsListening=true;var capture=createMicrophonePcmStream(transcriptionSession)');
+  await tick();
+  assert.equal(run('audioContext.sampleRate'),48000);
+  assert.equal(sourceEdges.has(processor),true,'normal capture must continue during filter startup');
+  const warmup=[...clock.timers.values()].find(timer=>timer.ms===50);
+  warmup.fn();
+  assert.equal(sourceEdges.has(processor),true,'silent or uninitialized filter cannot take over');
+  filterOutput=0.02;warmup.fn();
+  assert.equal(sourceEdges.has(processor),false);
+  assert.equal(analyserEdges.has(processor),true);
+  assert.equal(document.getElementById('noiseState').textContent,'Noise reduction on');
+  await run('cleanupAudio({keepCapture:true})');
+  assert.equal(destroyed,0,'a network reconnect must retain the working filter');
+  assert.equal(stopped,0);
+  filter.onprocessorerror();
+  assert.equal(sourceEdges.has(processor),true,'a filter crash must restore microphone capture');
+  assert.equal(destroyed,1);
+  assert.equal(document.getElementById('noiseState').textContent,'Using browser noise reduction');
+  await run('cleanupAudio()');
+  assert.equal(stopped,1);
+  assert.equal(clock.timers.size,0);
 });
 
 test('live translations retain completed DOM nodes while phrases stream, queue and finish out of order',async()=>{

@@ -57,7 +57,8 @@ test('manual speech hints reach the provider and automatic mode remains multilin
   assert.equal(speechProviderOptions('fil-PH').openai.language,'tl');
   assert.equal(speechProviderOptions('auto').openai.language,undefined);
   assert.equal(speechProviderOptions('auto').openai.streaming.delay,'low');
-  assert.deepEqual(speechProviderOptions('fr-FR',LIVE_TRANSCRIBE_MODEL).openai.languages,['fr']);
+  assert.equal(speechProviderOptions('fr-FR',LIVE_TRANSCRIBE_MODEL).openai.language,'fr');
+  assert.equal(speechProviderOptions('fr-FR',LIVE_TRANSCRIBE_MODEL).openai.languages,undefined);
   assert.equal(speechProviderOptions('auto',LIVE_TRANSCRIBE_MODEL).openai.languages,undefined);
 });
 test('watchdog distinguishes silence from stalled audio or recognition',()=>{

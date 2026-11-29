@@ -5,6 +5,8 @@ import { createConversationMp3 } from './conversation-export.js';
 import { createLiveText } from './live-text.js';
 import { shouldRecover } from './audio-health.js';
 import { createPcmBuffer } from './pcm-buffer.js';
+import { requestSpeechToken } from './speech-token.js';
+import { createNoiseReduction } from './noise-reduction.js';
 import { LIVE_TRANSCRIBE_MODEL, WHISPER_MODEL, speechProviderOptions } from '../lib/speech-models.js';
 import { guessSourceLanguage } from './source-language.js';
 import { setupTwoPersonConversation } from './two-person-conversation.js';
@@ -112,6 +114,7 @@ const sourceHint=document.getElementById('sourceHint');
 
 let isListening=false, committedTranscript='', interimTranscript='';
 let microphoneBuffer=null, mediaStream=null, audioContext=null, sourceNode=null, processorNode=null, muteNode=null;
+let noiseNode=null, noiseAnalyser=null, noiseWarmupTimer=null;
 let translateTimer=null, translateController=null, translateSequence=0, lastRequestedText='', transcriptionSession=0;
 let pickerTarget='input';
 let wantsListening=false, reconnectAttempts=0, reconnectTimer=null, sessionLimitTimer=null;
@@ -209,7 +212,7 @@ async function recoverSpeech(restartCapture=false){
   ++transcriptionSession;
   if(conversation.sourceLanguage&&voiceMs)diagnosticState.audioGap=true;
   preserveInterimSpeech();
-  setDiagnostic('realtime','error','Speech stalled; restoring the connection');
+  setDiagnostic('realtime','recovering');
   const recoverySession=transcriptionSession;
   await cleanupAudio({keepCapture:!restartCapture});speechRecoveryRunning=false;
   if(recoverySession===transcriptionSession)scheduleReconnect();
@@ -228,7 +231,7 @@ function startAudioHealth(){
 
 function renderDiagnostics(){
   if(!diagnosticEl||!diagnosticBody)return;
-  const icon=(v)=>v==='ok'?'✓':v==='pending'?'…':v==='error'?'✕':'–';
+  const icon=(v)=>v==='ok'?'✓':v==='pending'||v==='recovering'?'…':v==='error'?'✕':'–';
   diagnosticEl.classList.toggle('show',diagnosticState.audioGap||Object.values(diagnosticState).some(value=>value==='error'));
   diagnosticBody.innerHTML=
     'Network '+icon(diagnosticState.network)+' · '+
@@ -712,7 +715,8 @@ async function createMicrophonePcmStream(sessionId){
     throw cancelled;
   }
   mediaStream=capturedStream;
-  const captureContext=new (window.AudioContext||window.webkitAudioContext)({sampleRate:24000,latencyHint:'interactive'});
+  const noisy=audioSourceMode!=='meeting'&&document.getElementById('audioProfile').value==='noisy';
+  const captureContext=new (window.AudioContext||window.webkitAudioContext)({sampleRate:noisy?48000:24000,latencyHint:'interactive'});
   audioContext=captureContext;if(captureContext.state==='suspended')await captureContext.resume();
   if(!wantsListening||sessionId!==transcriptionSession){
     capturedStream.getTracks().forEach(t=>t.stop());
@@ -753,6 +757,44 @@ async function createMicrophonePcmStream(sessionId){
     else void cleanupAudio();
   },{once:true}));
   sourceNode.connect(processorNode);processorNode.connect(muteNode);muteNode.connect(audioContext.destination);
+  if(noisy){
+    const source=sourceNode,processor=processorNode,mute=muteNode;
+    const current=()=>microphoneBuffer===buffer&&audioContext===captureContext;
+    const noiseStatus=document.getElementById('noiseState');
+    noiseStatus.textContent='Preparing noise reduction…';
+    void createNoiseReduction(captureContext).then(node=>{
+      if(!node){if(current())noiseStatus.textContent='Using browser noise reduction';return}
+      if(!current()){node.destroy();node.disconnect();return}
+      noiseNode=node;
+      const analyser=captureContext.createAnalyser();analyser.fftSize=256;noiseAnalyser=analyser;
+      const warmupSamples=new Float32Array(analyser.fftSize);
+      const useBrowserCapture=()=>{
+        if(!current())return;
+        clearInterval(noiseWarmupTimer);noiseWarmupTimer=null;
+        try{source.disconnect(node);node.disconnect();analyser.disconnect()}catch{}
+        noiseAnalyser=null;
+        node.destroy();noiseNode=null;
+        try{source.disconnect(processor)}catch{}
+        source.connect(processor);
+        noiseStatus.textContent='Using browser noise reduction';
+      };
+      node.onprocessorerror=useBrowserCapture;
+      // Keep collecting the original audio while the async WASM processor
+      // initializes. Switch only after observing real output from the filter,
+      // so a slow processor cannot replace speech with initialization silence.
+      source.connect(node);node.connect(analyser);analyser.connect(mute);
+      noiseWarmupTimer=setInterval(()=>{
+        if(!current())return;
+        analyser.getFloatTimeDomainData(warmupSamples);
+        if(!warmupSamples.some(sample=>Math.abs(sample)>1e-8))return;
+        clearInterval(noiseWarmupTimer);noiseWarmupTimer=null;
+        try{
+          analyser.disconnect(mute);analyser.connect(processor);source.disconnect(processor);
+          noiseStatus.textContent='Noise reduction on';
+        }catch{useBrowserCapture()}
+      },50);
+    }).catch(()=>{if(current())noiseStatus.textContent='Using browser noise reduction'});
+  }else document.getElementById('noiseState').textContent='';
   return buffer;
 }
 
@@ -766,6 +808,10 @@ async function cleanupAudio({keepCapture=false}={}){
   speech?.abort();
   if(keepCapture&&microphoneBuffer&&audioContext?.state==='running'&&
     mediaStream.getAudioTracks().some(track=>track.readyState==='live'))return;
+  clearInterval(noiseWarmupTimer);noiseWarmupTimer=null;
+  if(noiseNode){noiseNode.onprocessorerror=null;try{noiseNode.destroy();noiseNode.disconnect()}catch{};noiseNode=null}
+  if(noiseAnalyser){try{noiseAnalyser.disconnect()}catch{};noiseAnalyser=null}
+  document.getElementById('noiseState').textContent='';
   const owned={processor:processorNode,source:sourceNode,mute:muteNode,stream:mediaStream,context:audioContext};
   processorNode=sourceNode=muteNode=microphoneBuffer=mediaStream=audioContext=null;
   if(owned.processor?.port){owned.processor.port.onmessage=null;owned.processor.port.close()}
@@ -871,6 +917,7 @@ function scheduleReconnect(){
   if(reconnectAttempts>=MAX_RECONNECTS){
     void cleanupAudio();
     if(startBrowserFallback())return;
+    setDiagnostic('realtime','error','Speech service could not reconnect. Your captured text has been kept.');
     wantsListening=false;
     mic.classList.remove('listening');mic.textContent='🎤';mic.setAttribute('aria-label','Start listening');
     speechState.textContent='Disconnected';
@@ -924,18 +971,17 @@ async function startListening(isReconnect=false){
     const tokenTimeout=setTimeout(()=>sessionController.abort(),20_000);
     const compareWithWhisper=new URLSearchParams(window.location?.search).get('speech')==='whisper';
     const tokenUrl='/api/transcription-token'+(preferWhisper||compareWithWhisper?'?model=whisper':'');
-    const tokenTask=fetch(tokenUrl,{method:'POST',signal:sessionController.signal})
-      .then(async response=>({response,data:await response.json().catch(()=>({}))}))
+    const tokenTask=requestSpeechToken(tokenUrl,{signal:sessionController.signal})
+      .then(data=>({data}))
       .catch(error=>({error})).finally(()=>clearTimeout(tokenTimeout));
     const capture=await captureTask;
     if(!wantsListening||sessionId!==transcriptionSession)return;
     setDiagnostic('microphone','ok');
 
     failureStage='token';
-    const {response:tokenResponse,data:tokenData,error:tokenError}=await tokenTask;
+    const {data:tokenData,error:tokenError}=await tokenTask;
     if(!wantsListening||sessionId!==transcriptionSession)return;
     if(tokenError)throw tokenError;
-    if(!tokenResponse.ok||!tokenData.token){const detail=tokenData.detail?': '+tokenData.detail:'';throw new Error((tokenData.error||'Speech service unavailable')+detail+' (HTTP '+tokenResponse.status+')');}
     setDiagnostic('token','ok');
     speechModel=tokenData.model===LIVE_TRANSCRIBE_MODEL?LIVE_TRANSCRIBE_MODEL:WHISPER_MODEL;
     const gateway=createGateway({apiKey:tokenData.token});
@@ -996,7 +1042,7 @@ async function startListening(isReconnect=false){
     if(wantsListening&&sessionId===transcriptionSession){
       if(!receivedRealtimeEvent){
         if(speechModel===LIVE_TRANSCRIBE_MODEL)preferWhisper=true;
-        setDiagnostic('realtime','error','Realtime stream ended before any transcript event');
+        setDiagnostic('realtime','recovering');
       }
       preserveInterimSpeech();
       await cleanupAudio({keepCapture:true});
@@ -1006,8 +1052,6 @@ async function startListening(isReconnect=false){
     if(sessionId!==transcriptionSession)return;
     if(turnDrain?.session===sessionId){turnDrain.resolve(false);return}
     console.error('Speech session error:',error?.name||'Error');
-    setDiagnostic(failureStage,'error',error?.message||'Unknown speech error');
-
     const name=error?.name||'';
     const message=String(error?.message||'').toLowerCase();
     const permissionDenied =
@@ -1017,6 +1061,11 @@ async function startListening(isReconnect=false){
     const noMic =
       failureStage==='microphone'&&(name==='NotFoundError'||message.includes('no microphone')||
       message.includes('requested device not found'));
+
+    // A retryable network interruption is a recovery state, not a terminal
+    // microphone failure. Never flash raw browser/provider error text.
+    setDiagnostic(failureStage,permissionDenied||noMic?'error':'recovering',
+      permissionDenied?'Microphone access is blocked.':noMic?'No microphone was found.':'');
 
     if(speechModel===LIVE_TRANSCRIBE_MODEL&&!receivedRealtimeEvent)preferWhisper=true;
     preserveInterimSpeech();

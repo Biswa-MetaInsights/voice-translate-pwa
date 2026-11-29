@@ -196,12 +196,13 @@
       <details class="settings"><summary>Conversation settings</summary>
         <label id="singleTranslationQuality">Translation <select id="translationQuality"><option value="accurate">High accuracy</option><option value="fast">Faster responses</option></select></label>
         <label>Voice <select id="voiceQuality"><option value="natural">Natural voice · online</option><option value="device">Device voice · faster</option></select></label>
-        <label>Microphone <select id="audioProfile"><option value="standard">Standard</option><option value="nearby">Nearby speaker</option></select></label>
-        <p>High accuracy uses more processing. Nearby speaker reduces automatic microphone gain; keep your phone close to the person you want to hear. Overlapping voices can still be mixed.</p>
+        <label>Microphone <select id="audioProfile"><option value="standard">Standard</option><option value="nearby">Nearby speaker</option><option value="noisy">Noisy room · preview</option></select></label>
+        <p>High accuracy uses more processing. Nearby speaker reduces automatic microphone gain. Noisy room adds on-device noise reduction; try Standard if quiet words are missed. It reduces background sound but does not isolate overlapping speakers.</p>
       </details>
       <div class="micWrap" id="micWrap">
         <button class="mic" id="mic" aria-label="Start listening" aria-pressed="false">🎤</button>
         <div id="micStatusSlot"><div class="status" id="status" role="status" aria-live="polite" tabindex="-1">Tap the microphone and start speaking</div></div>
+        <div id="noiseState" class="hint" role="status" aria-live="polite"></div>
         <div class="engine" id="engineBadge">Ready to listen</div><div class="diagnostic" id="diagnostic"><div class="diagTitle">Speech diagnostics</div><div id="diagnosticBody">Waiting for microphone test.</div></div>
       </div>
 
