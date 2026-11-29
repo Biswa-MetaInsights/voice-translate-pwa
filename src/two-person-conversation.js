@@ -1,6 +1,6 @@
 import { OrderedTranslationQueue, requestTranslation, splitPhrases } from './translation-client.js';
 
-export function setupTwoPersonConversation({ document, languages, status, capture, finishCapture, play, stopVoice, setCaptureActive, onExportChange, resetExport }) {
+export function setupTwoPersonConversation({ document, languages, status, capture, finishCapture, prepareCapture = () => {}, play, stopVoice, setCaptureActive, onExportChange, resetExport }) {
   const controls = document.getElementById('conversationControls');
   const setup = document.getElementById('conversationSetup');
   const history = document.getElementById('turnHistory');
@@ -341,6 +341,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   async function finish(warning = '') {
     if (!active || finishing) return;
     finishing = true;
+    prepareCapture();
     clearPreview(active);
     status.textContent = 'Finishing this turn…';
     status.focus();
@@ -368,6 +369,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   function startConversation() {
     if (session || start.disabled) return;
     session = selectors.map(select => languagesByCode.get(select.value));
+    prepareCapture();
     ready();
     speakers[0].focus();
   }

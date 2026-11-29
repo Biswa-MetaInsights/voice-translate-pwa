@@ -6,6 +6,13 @@ import { LIVE_TRANSCRIBE_MODEL, WHISPER_MODEL, speechProviderOptions } from '../
 
 const [audioPath, referencePath, language = 'auto'] = process.argv.slice(2);
 const tokenEndpoint = process.env.TRANSCRIPTION_TOKEN_URL;
+const delay = process.env.SPEECH_BENCH_DELAY || 'low';
+const selectedModel = process.env.SPEECH_BENCH_MODEL;
+const models = selectedModel ? [selectedModel] : [WHISPER_MODEL, LIVE_TRANSCRIBE_MODEL];
+if (!['minimal', 'low', 'medium', 'high', 'xhigh'].includes(delay) ||
+    models.some(model => ![WHISPER_MODEL, LIVE_TRANSCRIBE_MODEL].includes(model))) {
+  throw new Error('Use a supported speech benchmark model and streaming delay.');
+}
 if (!audioPath || !referencePath || !tokenEndpoint) {
   throw new Error('Set TRANSCRIPTION_TOKEN_URL to the preview token endpoint and pass a 24 kHz mono PCM16LE file, reference text file and optional source language.');
 }
@@ -50,6 +57,7 @@ async function measure(model) {
   let offset = 0;
   let firstTextMs;
   let firstAudioAt;
+  let firstTextFromAudioMs;
   const audio = new ReadableStream({
     async pull(controller) {
       if (offset === pcm.length) {
@@ -63,23 +71,29 @@ async function measure(model) {
     },
   }, { highWaterMark: 0 });
   const gateway = createGateway({ apiKey: token });
+  const providerOptions = speechProviderOptions(language, model);
+  providerOptions.openai.streaming.delay = delay;
   const result = streamTranscribe({
     model: gateway.transcriptionModel(model),
     audio,
     inputAudioFormat: { type: 'audio/pcm', rate: 24_000 },
-    providerOptions: speechProviderOptions(language, model),
+    providerOptions,
     abortSignal: signal,
   });
   for await (const part of result.fullStream) {
     if (part.type === 'error') throw new Error('Transcription stream failed');
-    if ((part.text || part.delta)?.trim()) firstTextMs ??= Math.round(performance.now() - started);
+    if ((part.text || part.delta)?.trim() && firstTextMs == null) {
+      const now = performance.now();
+      firstTextMs = Math.round(now - started);
+      firstTextFromAudioMs = firstAudioAt == null ? null : Math.round(now - firstAudioAt);
+    }
   }
   const actual = tokenize(await result.text);
   const { errors, missing } = wordErrors(reference, actual);
-  return { model, tokenMs, firstTextMs, wordErrorRate: errors / reference.length, missingWords: missing, referenceWords: reference.length };
+  return { model, delay, tokenMs, firstTextMs, firstTextFromAudioMs, wordErrorRate: errors / reference.length, missingWords: missing, referenceWords: reference.length };
 }
 
-for (const model of [WHISPER_MODEL, LIVE_TRANSCRIBE_MODEL]) {
+for (const model of models) {
   try {
     console.log(JSON.stringify(await measure(model)));
   } catch (error) {

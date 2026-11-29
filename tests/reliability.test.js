@@ -8,6 +8,7 @@ import {OrderedTranslationQueue,requestTranslation,splitPhrases} from '../src/tr
 import {shouldRecover} from '../src/audio-health.js';
 import {LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,speechProviderOptions} from '../lib/speech-models.js';
 import {createPcmBuffer} from '../src/pcm-buffer.js';
+import {requestSpeechToken} from '../src/speech-token.js';
 import {guessSourceLanguage} from '../src/source-language.js';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const twoPerson=readFileSync(new URL('../src/two-person-conversation.js',import.meta.url),'utf8')
@@ -19,6 +20,7 @@ function app(extra={}){
   const context=vm.createContext({document,navigator:{onLine:true,mediaDevices:{}},window:{addEventListener(){}},
     localStorage:{getItem(){return null},setItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,console,AbortController,
     createLiveText,OrderedTranslationQueue,requestTranslation:async()=>({translation:'Hello'}),splitPhrases,shouldRecover,speechProviderOptions,createPcmBuffer,guessSourceLanguage,LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,URLSearchParams,performance,...extra});
+  context.requestSpeechToken=(url,options)=>requestSpeechToken(url,{...options,fetchImpl:context.fetch});
   vm.runInContext(frontend,context);return {context,document,run:code=>vm.runInContext(code,context)};
 }
 
@@ -173,6 +175,28 @@ test('speech-token timeout covers JSON body after headers',async()=>{
   assert.ok(timeout,'timeout must remain active until token JSON finishes');
   timeout.fn();await run('listening');assert.equal(signal.aborted,true);
 });
+test('selecting a source prepares one token, then listening consumes it only once',async()=>{
+  const calls=[];
+  const {run}=app({fetch:async(url)=>{
+    calls.push(url);
+    return {ok:true,json:async()=>({token:'token-'+calls.length,expiresAt:Date.now()/1000+60})};
+  }});
+  await run("setAudioSource('mic')");
+  await run("setAudioSource('mic')");
+  assert.equal((await run('speechTokenForSession(speechTokenUrl(),new AbortController().signal)')).token,'token-1');
+  assert.equal(calls.length,1);
+  assert.equal((await run('speechTokenForSession(speechTokenUrl(),new AbortController().signal)')).token,'token-2');
+});
+
+test('a dropped translation request retries without losing the resulting translation',async()=>{
+  let attempts=0;
+  const result=await requestTranslation({text:'Bonjour',targetLanguage:'en-US'},{fetchImpl:async()=>{
+    if(++attempts===1)throw new TypeError('Load failed');
+    return new Response(JSON.stringify({translation:'Hello',targetLanguage:'en-US'}));
+  }});
+  assert.equal(attempts,2);
+  assert.equal(result.translation,'Hello');
+});
 test('old speech failure cannot mark a new session as microphone blocked',async()=>{
   const clock=fakeTimers();let closeOld;
   const {run,context}=app({...clock,navigator:{onLine:true,mediaDevices:{getUserMedia(){}}},console:{log(){},warn(){},error(){}},
@@ -218,6 +242,57 @@ test('exhausting the audio buffer warns once and keeps the most recent audio',as
   assert.equal((await reader.read()).done,true);
 });
 
+test('startup reconnect replays audio already sent before any speech was recognized',async()=>{
+  const buffer=createPcmBuffer(()=>assert.fail('Unexpected audio loss'));
+  buffer.push(Uint8Array.of(1));
+  const first=buffer.open(undefined,{replayUntilSpeech:true}).getReader();
+  assert.equal((await first.read()).value[0],1);
+  await first.cancel();
+  buffer.push(Uint8Array.of(2));
+  buffer.disconnect({replayStartup:true});
+  const second=buffer.open(undefined,{replayUntilSpeech:true}).getReader();
+  assert.equal((await second.read()).value[0],1);
+  buffer.confirmSpeech();
+  await second.cancel();
+  buffer.disconnect({replayStartup:true});
+  const third=buffer.open().getReader();
+  assert.equal((await third.read()).value[0],2);
+  buffer.finish();
+  assert.equal((await third.read()).done,true);
+});
+
+test('direct capture sends its remaining audio and accepts the final words on Stop',async()=>{
+  const capture=createPcmBuffer(()=>assert.fail('Unexpected audio loss'));
+  const {run,context,document}=app();
+  context.capture=capture;
+  context.stream={getTracks:()=>[]};
+  run("wantsListening=isListening=true;microphoneBuffer=capture;mediaStream=stream;speechController=new AbortController();speechAudioRequested=true");
+  capture.push(Uint8Array.of(42));
+  const reader=capture.open().getReader();
+  const stopping=document.getElementById('mic').onclick();
+  assert.equal((await reader.read()).value[0],42);
+  assert.equal((await reader.read()).done,true);
+  run("commitCapturedSpeech('Final words');setTranscript();turnDrain.resolve(true)");
+  await stopping;
+  assert.equal(document.getElementById('transcript').textContent,'Final words');
+  assert.equal(run('wantsListening'),false);
+});
+
+test('a clean EOF without a translation completion retries and replaces the draft',async()=>{
+  const sent=[];
+  let n=0;
+  const result=await requestTranslation({targetLanguage:'en-US'},{
+    fetchImpl:async()=>new Response(++n===1
+      ? '{"type":"progress","translation":"Partial"}\n'
+      : '{"type":"progress","translation":"Complete text"}\n{"type":"done","result":{"translation":"Complete text"}}\n',
+    {headers:{'content-type':'application/x-ndjson'}}),
+    onProgress:text=>sent.push(text),
+  });
+  assert.deepEqual(sent,['Partial','Complete text']);
+  assert.equal(result.translation,'Complete text');
+  assert.equal(n,2);
+});
+
 test('overlapping realtime segments stay visible and commit in order across a socket failure',async()=>{
   const clock=fakeTimers();
   const buffer=createPcmBuffer(()=>assert.fail('Unexpected audio loss'));
@@ -241,7 +316,7 @@ test('overlapping realtime segments stay visible and commit in order across a so
         yield {type:'transcript-partial',id:'fourth',text:'Merci beaucoup'};
         buffer.push(Uint8Array.of(12));
         await reader.cancel();
-        yield {type:'error',error:new Error('Socket disconnected')};
+        yield {type:'error',error:new Error('Load failed')};
       }else{
         assert.equal((await reader.read()).value[0],12);
         yield {type:'transcript-final',id:'fresh',text:'À demain.'};
@@ -259,11 +334,70 @@ test('overlapping realtime segments stay visible and commit in order across a so
     wantsListening=true;var started=startListening()`);
   await run('started');
   assert.equal(document.getElementById('transcript').textContent,'Bonjour. Comment allez-vous ? Bien. Merci beaucoup');
+  assert.equal(run('diagnosticState.realtime'),'recovering');
+  assert.equal(run('diagnosticState.error'),'');
   await run('startListening(true)');
   assert.equal(document.getElementById('transcript').textContent,'Bonjour. Comment allez-vous ? Bien. Merci beaucoup À demain.');
   assert.equal(captures,1);
   assert.equal(connections,2);
   await run('stopListening()');
+});
+
+test('exhausted speech recovery stays visible and uses a helpful message',()=>{
+  const {run,document}=app();
+  run('wantsListening=true;reconnectAttempts=MAX_RECONNECTS;scheduleReconnect()');
+  assert.equal(run('diagnosticState.realtime'),'error');
+  assert.match(run('diagnosticState.error'),/could not reconnect/);
+  assert.equal(document.getElementById('diagnostic').classList.contains('show'),true);
+});
+
+test('noisy-room capture stays audible until the filter outputs audio and survives reconnect',async()=>{
+  const clock=fakeTimers();
+  const sourceEdges=new Set(),filterEdges=new Set(),analyserEdges=new Set();
+  const source={connect:node=>sourceEdges.add(node),disconnect:node=>node?sourceEdges.delete(node):sourceEdges.clear()};
+  const processor={connect(){},disconnect(){}};
+  const mute={gain:{value:1},connect(){},disconnect(){}};
+  let filterOutput=0,destroyed=0,stopped=0;
+  const analyser={fftSize:256,connect:node=>analyserEdges.add(node),disconnect:node=>node?analyserEdges.delete(node):analyserEdges.clear(),
+    getFloatTimeDomainData:samples=>samples.fill(filterOutput)};
+  const filter={connect:node=>filterEdges.add(node),disconnect:()=>filterEdges.clear(),destroy:()=>destroyed++};
+  const track={readyState:'live',addEventListener(){},stop(){stopped++}};
+  const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+  class Context{
+    constructor(options){this.sampleRate=options.sampleRate;this.state='running'}
+    createMediaStreamSource(){return source}
+    createScriptProcessor(){return processor}
+    createGain(){return mute}
+    createAnalyser(){return analyser}
+    async close(){this.state='closed'}
+  }
+  const {run,document}=app({...clock,setInterval:clock.setTimeout,clearInterval:clock.clearTimeout,
+    window:{addEventListener(){},AudioContext:Context},
+    navigator:{onLine:true,mediaDevices:{getUserMedia:async()=>stream}},
+    createNoiseReduction:async()=>filter,
+  });
+  document.getElementById('audioProfile').value='noisy';
+  await run('wantsListening=true;var capture=createMicrophonePcmStream(transcriptionSession)');
+  await tick();
+  assert.equal(run('audioContext.sampleRate'),48000);
+  assert.equal(sourceEdges.has(processor),true,'normal capture must continue during filter startup');
+  const warmup=[...clock.timers.values()].find(timer=>timer.ms===50);
+  warmup.fn();
+  assert.equal(sourceEdges.has(processor),true,'silent or uninitialized filter cannot take over');
+  filterOutput=0.02;warmup.fn();
+  assert.equal(sourceEdges.has(processor),false);
+  assert.equal(analyserEdges.has(processor),true);
+  assert.equal(document.getElementById('noiseState').textContent,'Noise reduction on');
+  await run('cleanupAudio({keepCapture:true})');
+  assert.equal(destroyed,0,'a network reconnect must retain the working filter');
+  assert.equal(stopped,0);
+  filter.onprocessorerror();
+  assert.equal(sourceEdges.has(processor),true,'a filter crash must restore microphone capture');
+  assert.equal(destroyed,1);
+  assert.equal(document.getElementById('noiseState').textContent,'Using browser noise reduction');
+  await run('cleanupAudio()');
+  assert.equal(stopped,1);
+  assert.equal(clock.timers.size,0);
 });
 
 test('live translations retain completed DOM nodes while phrases stream, queue and finish out of order',async()=>{
@@ -624,6 +758,9 @@ test('finishing an empty microphone stream releases a waiting reader', async () 
 
 test('conversation drains captured PCM through realtime transcription and keeps the final words', async () => {
   let processor, pcmBytes = 0, stopped = 0, hint;
+  const clock=fakeTimers();
+  let releaseToken, tokenRequests=0;
+  const tokenReady=new Promise(resolve=>{releaseToken=resolve});
   const track = {readyState:'live', addEventListener(){}, stop(){ this.readyState='ended'; stopped++; }};
   const stream = {getTracks:()=>[track], getAudioTracks:()=>[track]};
   const node = () => ({connect(){}, disconnect(){}});
@@ -631,6 +768,7 @@ test('conversation drains captured PCM through realtime transcription and keeps 
     sampleRate = 24000;
     state = 'running';
     destination = {};
+    audioWorklet = { addModule: async () => { throw new Error('Worklet download interrupted'); } };
     createMediaStreamSource() { return node(); }
     createScriptProcessor() { return processor = node(); }
     createGain() { return {...node(), gain:{value:1}}; }
@@ -638,10 +776,15 @@ test('conversation drains captured PCM through realtime transcription and keeps 
   }
   const translated = [];
   const fixture = app({
+    ...clock,
+    AudioWorkletNode:class{constructor(){assert.fail('Interrupted worklet should use the fallback processor')}},
     navigator:{onLine:true, mediaDevices:{getUserMedia:async()=>stream}},
     window:{addEventListener(){}, AudioContext},
     createGateway:()=>({transcriptionModel:()=>({})}),
-    fetch:async()=>({ok:true, json:async()=>({token:'mock', model:WHISPER_MODEL})}),
+    fetch:async()=>{
+      if(++tokenRequests===1)await tokenReady;
+      return {ok:true,json:async()=>({token:'mock',model:WHISPER_MODEL})};
+    },
     streamTranscribe:({audio, providerOptions}) => ({
       async *fullStream() {
         hint = providerOptions.openai.language;
@@ -678,9 +821,12 @@ test('conversation drains captured PCM through realtime transcription and keeps 
   speaker.onclick();
   await tick();
   processor.onaudioprocess({inputBuffer:{getChannelData:()=>new Float32Array(480).fill(0.1)}});
-  await tick();
-  assert.match(visibleTurns(doc).map(turn => turn.textContent).join(' '), /الموعد الساعة/);
   speaker.onclick();
+  await tick();
+  assert.equal(pcmBytes,0,'speech still waits for the token');
+  assert.ok([...clock.timers.values()].filter(timer=>timer.ms===12000).length>=2,
+    'early finish must allow time for the buffered audio to reach the service');
+  releaseToken();
   await tick();
   assert.equal(hint, 'ar');
   assert.equal(pcmBytes, 960);
