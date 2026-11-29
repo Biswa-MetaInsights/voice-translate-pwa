@@ -242,6 +242,57 @@ test('exhausting the audio buffer warns once and keeps the most recent audio',as
   assert.equal((await reader.read()).done,true);
 });
 
+test('startup reconnect replays audio already sent before any speech was recognized',async()=>{
+  const buffer=createPcmBuffer(()=>assert.fail('Unexpected audio loss'));
+  buffer.push(Uint8Array.of(1));
+  const first=buffer.open(undefined,{replayUntilSpeech:true}).getReader();
+  assert.equal((await first.read()).value[0],1);
+  await first.cancel();
+  buffer.push(Uint8Array.of(2));
+  buffer.disconnect({replayStartup:true});
+  const second=buffer.open(undefined,{replayUntilSpeech:true}).getReader();
+  assert.equal((await second.read()).value[0],1);
+  buffer.confirmSpeech();
+  await second.cancel();
+  buffer.disconnect({replayStartup:true});
+  const third=buffer.open().getReader();
+  assert.equal((await third.read()).value[0],2);
+  buffer.finish();
+  assert.equal((await third.read()).done,true);
+});
+
+test('direct capture sends its remaining audio and accepts the final words on Stop',async()=>{
+  const capture=createPcmBuffer(()=>assert.fail('Unexpected audio loss'));
+  const {run,context,document}=app();
+  context.capture=capture;
+  context.stream={getTracks:()=>[]};
+  run("wantsListening=isListening=true;microphoneBuffer=capture;mediaStream=stream;speechController=new AbortController();speechAudioRequested=true");
+  capture.push(Uint8Array.of(42));
+  const reader=capture.open().getReader();
+  const stopping=document.getElementById('mic').onclick();
+  assert.equal((await reader.read()).value[0],42);
+  assert.equal((await reader.read()).done,true);
+  run("commitCapturedSpeech('Final words');setTranscript();turnDrain.resolve(true)");
+  await stopping;
+  assert.equal(document.getElementById('transcript').textContent,'Final words');
+  assert.equal(run('wantsListening'),false);
+});
+
+test('a clean EOF without a translation completion retries and replaces the draft',async()=>{
+  const sent=[];
+  let n=0;
+  const result=await requestTranslation({targetLanguage:'en-US'},{
+    fetchImpl:async()=>new Response(++n===1
+      ? '{"type":"progress","translation":"Partial"}\n'
+      : '{"type":"progress","translation":"Complete text"}\n{"type":"done","result":{"translation":"Complete text"}}\n',
+    {headers:{'content-type':'application/x-ndjson'}}),
+    onProgress:text=>sent.push(text),
+  });
+  assert.deepEqual(sent,['Partial','Complete text']);
+  assert.equal(result.translation,'Complete text');
+  assert.equal(n,2);
+});
+
 test('overlapping realtime segments stay visible and commit in order across a socket failure',async()=>{
   const clock=fakeTimers();
   const buffer=createPcmBuffer(()=>assert.fail('Unexpected audio loss'));
@@ -717,6 +768,7 @@ test('conversation drains captured PCM through realtime transcription and keeps 
     sampleRate = 24000;
     state = 'running';
     destination = {};
+    audioWorklet = { addModule: async () => { throw new Error('Worklet download interrupted'); } };
     createMediaStreamSource() { return node(); }
     createScriptProcessor() { return processor = node(); }
     createGain() { return {...node(), gain:{value:1}}; }
@@ -725,6 +777,7 @@ test('conversation drains captured PCM through realtime transcription and keeps 
   const translated = [];
   const fixture = app({
     ...clock,
+    AudioWorkletNode:class{constructor(){assert.fail('Interrupted worklet should use the fallback processor')}},
     navigator:{onLine:true, mediaDevices:{getUserMedia:async()=>stream}},
     window:{addEventListener(){}, AudioContext},
     createGateway:()=>({transcriptionModel:()=>({})}),

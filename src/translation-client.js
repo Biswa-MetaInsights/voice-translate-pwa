@@ -73,7 +73,7 @@ export async function requestTranslation(payload,{signal,onProgress=()=>{},fetch
         controller.signal.throwIfAborted();
         // A dropped connection can interrupt the body after headers arrive.
         // Progress is a replaceable draft. Only the final result is committed.
-        if(attempt!==0||!(error instanceof TypeError))throw error;
+        if(attempt!==0||!(error instanceof TypeError||error.name==='IncompleteTranslationStream'))throw error;
       }
     }
   }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort)}
@@ -106,7 +106,12 @@ async function readTranslationResponse(response,payload,onProgress) {
       if(done)break;
     }
     accept(buffer);
-    if(!result?.translation)throw new Error('Translation stream ended early');
+    if(!result){
+      const error=new Error('Translation stream ended early');
+      error.name='IncompleteTranslationStream';
+      throw error;
+    }
+    if(!result.translation)throw new Error('No translation returned');
     if(result.targetLanguage&&result.targetLanguage!==payload.targetLanguage)throw new Error('Translation language changed during the request');
     return result;
   }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
