@@ -8,7 +8,7 @@ Al Noor's clarified requirement is a person selecting an Arabic voice note in Wh
 
 WhatsApp Share / saved audio → `/voice-note.html` → explicit processing agreement → `/api/transcribe-audio` → existing AI Gateway speech provider → original transcript → existing `/api/translate` → translation shown beside original. Playback uses the existing `/api/speak` only after the user asks to listen.
 
-- The homepage links to the voice-note screen in a separate tab. Microphone, Meeting audio, Conversation mode, existing translation, TTS and MP3 source code are unchanged.
+- Import audio below the mode selector opens the voice-note screen in the same window. Microphone, Meeting audio, Conversation mode, existing translation, TTS and MP3 source code are unchanged.
 - Android: the installed PWA registers an audio `share_target`. The service worker intercepts the multipart POST locally and holds one file under a random, single-use token. It redirects to the voice-note screen; that screen claims the file through a message channel. The file is never uploaded automatically.
 - Phone sharing is platform-dependent. WhatsApp's Forward action targets WhatsApp recipients; this feature uses the system Share action. Where VoiceTranslator is absent from the share sheet, users save the note and select it through the file picker. iPhone's supported baseline for this release is the saved-file picker; a native Share extension is a separate future implementation.
 - PWA share handoff uses memory only: two-minute TTL, at most three pending files. A stopped service worker discards pending files and the UI gives a file-picker fallback. No audio is placed in Cache Storage, IndexedDB, localStorage, query strings, analytics or logs.

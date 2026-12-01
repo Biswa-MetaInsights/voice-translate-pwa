@@ -13,7 +13,27 @@ let uploads=0,translations=0;const errors=[];
 context.on('page',p=>p.on('pageerror',e=>errors.push(e.message)));
 await context.route('**/api/transcribe-audio',async route=>{uploads++;await route.fulfill({json:{text:'الموعد يوم الجمعة الساعة 10:30'}});});
 await context.route('**/api/translate',async route=>{translations++;await route.fulfill({json:{translation:'The appointment is on Friday at 10:30.',targetLanguage:'en-US',needsReview:false}});});
-const page=await context.newPage();await page.goto('http://127.0.0.1:4175/voice-note.html');
+const page=await context.newPage();
+const origin='http://127.0.0.1:4175';
+for (const width of [320,375,390,414]) {
+  await page.setViewportSize({width,height:844});
+  await page.goto(origin);
+  const modes=await page.locator('.sourceBtn').evaluateAll(buttons=>buttons.map(button=>{
+    const rect=button.getBoundingClientRect();
+    const text=document.createRange();
+    text.selectNodeContents(button);
+    const label=text.getBoundingClientRect();
+    return {width:rect.width,height:rect.height,top:rect.top,size:getComputedStyle(button).fontSize,lines:text.getClientRects().length,labelFits:label.left>=rect.left&&label.right<=rect.right};
+  }));
+  assert.equal(modes.length,3);
+  assert.ok(modes.every(mode=>Math.abs(mode.width-modes[0].width)<1&&mode.height===modes[0].height&&mode.top===modes[0].top&&mode.size===modes[0].size&&mode.lines===1&&mode.labelFits),JSON.stringify({width,modes}));
+  const importButton=await page.getByRole('link',{name:'Import audio'}).boundingBox();
+  const selector=await page.locator('.sourceMode').boundingBox();
+  assert.ok(importButton.y>=selector.y+selector.height);
+}
+assert.equal(await page.locator('#meetingSourceBtn').innerText(),'Meeting audio');
+await page.getByRole('link',{name:'Import audio'}).click();
+await page.waitForURL(origin+'/voice-note.html');
 const b=Buffer.alloc(100);b.write('OggS');b.write('OpusHead',28);
 assert.equal(await page.locator('#voiceNoteSource').inputValue(),'ar-SA');assert.equal(await page.locator('#voiceNoteTarget').inputValue(),'en-US');
 await page.locator('#voiceNoteFile').setInputFiles({name:'sample.opus',mimeType:'audio/ogg',buffer:b});
@@ -28,9 +48,6 @@ if (process.env.VOICE_NOTE_SCREENSHOT) await page.screenshot({path:process.env.V
 await page.locator('#voiceNoteTarget').selectOption('fr-FR');assert.equal(await page.locator('#noteResults').isHidden(),true);
 await page.locator('#clearNote').click();assert.equal(await page.locator('#voiceNoteConsent').isChecked(),false);
 assert.equal(await page.locator('#originalNoteAudio').getAttribute('src'),null);
-// Existing homepage still exposes all live modes; the note opens independently.
-await page.goto('http://127.0.0.1:4175/');for(const id of ['micSourceBtn','meetingSourceBtn','conversationSourceBtn'])assert.equal(await page.locator('#'+id).count(),1);
-assert.equal(await page.getByRole('link',{name:/Translate a WhatsApp voice note/}).getAttribute('target'),'_blank');
 await context.close();
 // Exercise the installed worker handoff via an actual multipart navigation, without using WhatsApp or external services.
 const shareContext=await browser.newContext({viewport:{width:390,height:844}});
