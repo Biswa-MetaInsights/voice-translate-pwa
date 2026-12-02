@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createVoiceNoteHandler, localUploadLimits } from '../lib/voice-note/handler.js';
-import { voiceNoteMime, VOICE_NOTE_MAX_BYTES } from '../lib/voice-note-format.js';
+import { voiceNoteMime, VOICE_NOTE_MAX_BYTES, VOICE_NOTE_LANGUAGES } from '../lib/voice-note-format.js';
 import { translateVoiceNote } from '../src/voice-note-client.js';
 const ogg = () => { const b = Buffer.alloc(100); b.write('OggS'); b.write('OpusHead', 28); return b; };
 const req = (body = ogg(), headers = {}) => new Request('https://voicetranslator.eu/api/transcribe-audio', { method:'POST', body, duplex:'half', headers: { origin:'https://voicetranslator.eu', 'content-type':'audio/ogg', 'x-voicetranslator-consent':'audio-v1', ...headers } });
@@ -89,4 +89,24 @@ test('privacy referrer policy may omit Origin on a genuine same-origin browser u
   assert.equal((await h(req(ogg(),{origin:'null','sec-fetch-site':'same-origin'}))).status,200);
   assert.equal((await h(req(ogg(),{origin:'https://other.example','sec-fetch-site':'same-origin'}))).status,403);
   assert.equal((await h(req(ogg(),{origin:'null','sec-fetch-site':'cross-site'}))).status,403);
+});
+
+test('voice-note transcription avoids provider language hints for every supported language', async t => {
+  const { transcribeVoiceNote } = await import('../lib/voice-note/transcription.js');
+  const languages = ['auto', ...Object.keys(VOICE_NOTE_LANGUAGES)];
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    calls++;
+    assert.deepEqual(JSON.parse(init.body).providerOptions, {});
+    return Response.json({ text: 'Sample transcript', language: 'en', durationInSeconds: 2 });
+  });
+  const env = { AI_GATEWAY_API_KEY: 'test-key' };
+  const upload = handler((audio, options) => transcribeVoiceNote(audio, { ...options, env }),
+    { limits: { allow: () => true, enter: () => true, leave() {} } });
+  for (const language of languages) {
+    const response = await upload(req(ogg(), { 'x-source-language': language }));
+    assert.equal(response.status, 200, language);
+    assert.equal((await response.json()).sourceLanguage, language);
+  }
+  assert.equal(calls, languages.length);
 });
