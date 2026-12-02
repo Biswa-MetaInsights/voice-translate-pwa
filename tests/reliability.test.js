@@ -690,3 +690,37 @@ test('conversation drains captured PCM through realtime transcription and keeps 
   assert.match(visibleTurns(doc).map(turn => turn.textContent).join(' '), /The appointment is at 9:15/);
   assert.equal(speaker.disabled, false);
 });
+
+test('ended conversations offer a UTF-8 bullet summary download and clear it when starting over', async () => {
+  const points = ['Meet Friday at 10:30.', 'أحضر دفترًا وقلمًا.'];
+  let exported;
+  const revoked = [];
+  const {run, document: doc} = app({
+    Blob,
+    URL: {createObjectURL(file) { exported = file; return 'blob:summary'; }, revokeObjectURL(url) { revoked.push(url); }},
+    fetch: async path => {
+      assert.equal(path, '/api/conversation-summary');
+      return Response.json({points});
+    }
+  });
+  run('startListening=async()=>{}');
+  await openTwoPersonMode({document: doc});
+  const link = doc.getElementById('downloadConversationSummary');
+  assert.equal(link.getAttribute('href'), null);
+  doc.getElementById('personOneTurn').onclick();
+  run("commitCapturedSpeech('Meet Friday at 10:30')");
+  await run('conversation.finish()');
+  await tick();
+  doc.getElementById('endConversation').onclick();
+  await tick();
+  assert.equal(link.hidden, false);
+  assert.equal(link.getAttribute('href'), 'blob:summary');
+  assert.deepEqual(doc.getElementById('conversationSummaryPoints').children.map(item => item.textContent), points);
+  assert.equal(exported.type, 'text/plain;charset=utf-8');
+  assert.equal(await exported.text(), '• Meet Friday at 10:30.\n• أحضر دفترًا وقلمًا.\n');
+  doc.getElementById('newConversation').onclick();
+  doc.getElementById('startOverConversation').onclick();
+  assert.equal(link.hidden, true);
+  assert.equal(link.getAttribute('href'), null);
+  assert.deepEqual(revoked, ['blob:summary']);
+});

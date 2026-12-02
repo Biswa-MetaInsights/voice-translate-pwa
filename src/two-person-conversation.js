@@ -11,6 +11,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   const summaryStatus = document.getElementById('conversationSummaryStatus');
   const summaryPoints = document.getElementById('conversationSummaryPoints');
   const retrySummary = document.getElementById('retryConversationSummary');
+  const downloadSummary = document.getElementById('downloadConversationSummary');
   const speakerGrid = document.getElementById('conversationSpeakers');
   const options = document.getElementById('activeConversationOptions');
   const restart = document.getElementById('newConversation');
@@ -383,6 +384,13 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   autoplay.onchange = () => { if (!autoplay.checked) skipPlayback(); };
   skipAudio.onclick = skipPlayback;
   continueTurn.onclick = handToNext;
+  function clearSummaryDownload() {
+    const url = downloadSummary.getAttribute('href');
+    if (url) URL.revokeObjectURL(url);
+    downloadSummary.removeAttribute('href');
+    downloadSummary.hidden = true;
+  }
+
   async function summarize() {
     if (!ended || summaryRequest) return;
     const transcript = turns.filter(turn => turn.done).map(turn => ({
@@ -391,6 +399,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       text: turn.parts.map(part => part.text).join(' '),
       unclear: Boolean(turn.captureWarning || turn.parts.some(part => part.needsReview))
     }));
+    clearSummaryDownload();
     keyPoints.hidden = false;
     summaryPoints.hidden = true;
     summaryPoints.replaceChildren();
@@ -429,7 +438,13 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       summaryPoints.setAttribute('lang', summaryLanguage);
       summaryPoints.hidden = !points.length;
       summaryStatus.textContent = points.length ? 'Summary ready.' : 'No substantive points came up in this conversation.';
-      if (points.length) summaryStatus.classList.add('srOnly');
+      if (points.length) {
+        const text = points.map(point => '• ' + point.trim().replace(/\s+/g, ' ')).join('\n') + '\n';
+        const file = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        downloadSummary.setAttribute('href', URL.createObjectURL(file));
+        downloadSummary.hidden = false;
+        summaryStatus.classList.add('srOnly');
+      }
     } catch {
       if (summaryRequest !== controller) return;
       summaryStatus.textContent = 'The summary could not be generated.';
@@ -479,6 +494,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     ended = false;
     summaryRequest?.abort();
     summaryRequest = null;
+    clearSummaryDownload();
     keyPoints.hidden = true;
     summaryPoints.replaceChildren();
     for (const turn of turns.splice(0)) turn.queue.clear();

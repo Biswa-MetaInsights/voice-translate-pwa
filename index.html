@@ -64,7 +64,8 @@
     #conversationKeyPoints [role="status"]{margin:0;color:var(--muted)}
     #conversationSummaryPoints{margin:0;padding-inline-start:1.3rem;overflow-wrap:anywhere}
     #conversationSummaryPoints li+li{margin-top:7px}
-    #retryConversationSummary{margin-top:8px;min-height:44px}
+    #retryConversationSummary,#downloadConversationSummary{margin-top:8px;min-height:44px}
+    #downloadConversationSummary{display:inline-flex;align-items:center;padding:0 12px;text-decoration:none}
     #conversationExport{flex:1 1 100%}
     #conversationExport .mp3Export{text-align:left;margin:8px 0 0}
     .micWrap.conversationMode{padding:0}
@@ -182,15 +183,16 @@
         </div>
         <div class="panel" id="conversationSummary" hidden>
           <section id="conversationKeyPoints" aria-labelledby="conversationSummaryTitle" hidden>
-            <h2 id="conversationSummaryTitle">Important points</h2>
+            <h2 id="conversationSummaryTitle">Conversation summary</h2>
             <p id="conversationSummaryStatus" role="status"></p>
             <ul id="conversationSummaryPoints" dir="auto" hidden></ul>
+            <a class="btn" id="downloadConversationSummary" download="voicetranslator-conversation-summary.txt" hidden>Download summary (.txt)</a>
             <button class="btn" id="retryConversationSummary" type="button" hidden>Retry summary</button>
           </section>
           <div class="conversationOptions">
             <button class="btn primary" id="newConversation" type="button">New conversation</button>
             <div id="confirmNewConversation" hidden>
-              <p>Starting over clears this transcript. You can download the MP3 first.</p>
+              <p>Starting over clears this conversation and its summary. Download anything you want to keep first.</p>
               <button class="btn primary" id="startOverConversation" type="button">Start over</button>
               <button class="btn" id="keepConversation" type="button">Keep transcript</button>
             </div>
