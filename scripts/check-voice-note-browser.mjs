@@ -44,8 +44,40 @@ await page.waitForFunction(()=>document.getElementById('noteTranslation').textCo
 assert.equal(uploads,1);assert.equal(translations,1);
 assert.equal(await page.locator('#noteTranscript').innerText(),'الموعد يوم الجمعة الساعة 10:30');
 assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+const listen=page.getByRole('button',{name:'Listen to translation'});
+assert.ok(await listen.isVisible());
+assert.equal(await page.evaluate(()=>document.activeElement.id),'resultTitle');
+let speechRequests=0;
+await context.route('**/api/speak',async route=>{
+  speechRequests++;
+  assert.equal(route.request().postDataJSON().language,'en-US');
+  const wave=Buffer.alloc(8044);
+  wave.write('RIFF');wave.writeUInt32LE(8036,4);wave.write('WAVEfmt ',8);
+  wave.writeUInt32LE(16,16);wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);
+  wave.writeUInt32LE(8000,24);wave.writeUInt32LE(16000,28);wave.writeUInt16LE(2,32);
+  wave.writeUInt16LE(16,34);wave.write('data',36);wave.writeUInt32LE(8000,40);
+  await route.fulfill({contentType:'audio/wav',body:wave});
+});
+await page.evaluate(()=>{
+  const player=document.getElementById('translatedNoteAudio');
+  player.play=()=>{
+    delete player.play;
+    return Promise.reject(new DOMException('User action required','NotAllowedError'));
+  };
+});
+await listen.click();
+await page.getByText('Tap Play to listen.',{exact:true}).waitFor();
+const player=page.locator('#translatedNoteAudio');
+assert.ok(await player.isVisible());
+await player.evaluate(audio=>audio.play());
+await page.waitForFunction(()=>document.getElementById('translatedNoteAudio').ended);
+assert.ok(await player.isVisible());
+assert.match(await player.getAttribute('src'),/^blob:/);
+assert.equal(speechRequests,1);
+
 if (process.env.VOICE_NOTE_SCREENSHOT) await page.screenshot({path:process.env.VOICE_NOTE_SCREENSHOT,fullPage:true});
 await page.locator('#voiceNoteTarget').selectOption('fr-FR');assert.equal(await page.locator('#noteResults').isHidden(),true);
+assert.equal(await player.getAttribute('src'),null);
 await page.locator('#clearNote').click();assert.equal(await page.locator('#voiceNoteConsent').isChecked(),false);
 assert.equal(await page.locator('#originalNoteAudio').getAttribute('src'),null);
 await context.close();
