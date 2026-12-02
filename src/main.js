@@ -439,7 +439,6 @@ function renderAudioSource(){
   if(!micSourceBtn||!meetingSourceBtn||!sourceHint)return;
   for(const [mode,button] of [['mic',micSourceBtn],['meeting',meetingSourceBtn],['conversation',conversationSourceBtn]]){
     const selected=audioSourceMode===mode;
-    button.classList.toggle('active',selected);
     button.setAttribute('aria-pressed',String(selected));
   }
   const twoPerson=audioSourceMode==='conversation';
