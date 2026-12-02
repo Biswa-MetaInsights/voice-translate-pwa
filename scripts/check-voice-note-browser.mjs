@@ -14,6 +14,11 @@ context.on('page',p=>p.on('pageerror',e=>errors.push(e.message)));
 await context.route('**/api/transcribe-audio',async route=>{uploads++;await route.fulfill({json:{text:'الموعد يوم الجمعة الساعة 10:30'}});});
 await context.route('**/api/translate',async route=>{translations++;await route.fulfill({json:{translation:'The appointment is on Friday at 10:30.',targetLanguage:'en-US',needsReview:false}});});
 const page=await context.newPage();
+await page.addInitScript(()=>{
+  if (navigator.mediaDevices && !navigator.mediaDevices.getDisplayMedia) {
+    navigator.mediaDevices.getDisplayMedia=()=>Promise.reject(new Error('Capture is outside this test'));
+  }
+});
 const origin='http://127.0.0.1:4175';
 for (const width of [320,375,390,414]) {
   await page.setViewportSize({width,height:844});
@@ -32,6 +37,28 @@ for (const width of [320,375,390,414]) {
   assert.ok(importButton.y>=selector.y+selector.height);
 }
 assert.equal(await page.locator('#meetingSourceBtn').innerText(),'Meeting audio');
+const modes=page.getByRole('group',{name:'Translation mode'});
+const menuTop=(await modes.boundingBox()).y;
+const microphone=modes.getByRole('button',{name:'Microphone'});
+const conversation=modes.getByRole('button',{name:'Conversation'});
+const meeting=modes.getByRole('button',{name:'Meeting audio'});
+const style=button=>button.evaluate(element=>{
+  const css=getComputedStyle(element);
+  return [css.appearance,css.backgroundColor,css.borderRadius,css.fontSize,css.borderColor,css.boxShadow];
+});
+const selectedStyle=await style(microphone);
+assert.deepEqual(selectedStyle.slice(0,4),(await style(conversation)).slice(0,4));
+await meeting.click();
+assert.equal(await meeting.getAttribute('aria-pressed'),'true');
+assert.deepEqual(await style(meeting),selectedStyle);
+assert.equal((await modes.boundingBox()).y,menuTop);
+await conversation.click();
+assert.equal(await conversation.getAttribute('aria-pressed'),'true');
+assert.equal(await microphone.getAttribute('aria-pressed'),'false');
+assert.deepEqual(await style(conversation),selectedStyle);
+assert.equal((await modes.boundingBox()).y,menuTop);
+await microphone.click();
+assert.equal(await microphone.getAttribute('aria-pressed'),'true');
 await page.getByRole('link',{name:'Import audio'}).click();
 await page.waitForURL(origin+'/voice-note.html');
 const b=Buffer.alloc(100);b.write('OggS');b.write('OpusHead',28);

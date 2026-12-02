@@ -38,7 +38,11 @@
     .langBtn{min-height:74px;text-align:left;border:1px solid var(--line);border-radius:18px;background:var(--surface);color:var(--text);padding:11px 13px;display:flex;align-items:center;gap:10px}
     .flag{font-size:25px;line-height:1}.langMeta{min-width:0}.langLabel{font-size:.68rem;color:var(--muted);font-weight:800;letter-spacing:.06em}.langName{margin-top:3px;font-size:1rem;font-weight:850;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     .swap{width:58px;height:58px;border:0;border-radius:18px;background:var(--surface2);color:var(--accent);font-size:25px;font-weight:900}
-    .sourceMode{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:20px auto 0;max-width:420px}.sourceBtn{min-width:0;min-height:44px;padding:0 3px;font-size:clamp(.6875rem,3.3vw,.875rem);line-height:1.15;white-space:nowrap;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--muted);font-weight:850}.sourceBtn.active{background:var(--accent);border-color:var(--accent);color:var(--accentText)}.sourceHint{max-width:440px;margin:9px auto 0;color:var(--muted);font-size:.72rem;line-height:1.4;text-align:center}
+    .sourceMode{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:0 auto 14px;max-width:420px}
+    .sourceBtn{-webkit-appearance:none;appearance:none;display:flex;align-items:center;justify-content:center;min-width:0;min-height:44px;padding:0 3px;font-size:clamp(.6875rem,3.3vw,.875rem);line-height:1.15;white-space:nowrap;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--text);font-weight:850}
+    .sourceBtn[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+    .sourceBtn:disabled{opacity:1;color:var(--muted)}
+    .sourceHint{max-width:440px;margin:9px auto 0;color:var(--muted);font-size:.72rem;line-height:1.4;text-align:center}
     [hidden]{display:none!important}
     .conversationGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
     .conversationGrid label{display:grid;gap:6px;min-width:0;font-weight:750}
@@ -138,6 +142,11 @@
     </div>
 
     <section class="card">
+      <div class="sourceMode" role="group" aria-label="Translation mode">
+        <button class="sourceBtn" id="micSourceBtn" type="button" aria-pressed="true">Microphone</button>
+        <button class="sourceBtn" id="meetingSourceBtn" type="button" aria-pressed="false">Meeting audio</button>
+        <button class="sourceBtn" id="conversationSourceBtn" type="button" aria-pressed="false">Conversation</button>
+      </div>
       <div class="languageRow" id="singleLanguageRow">
         <button class="langBtn" id="inputPicker"><span class="flag" id="inputFlag">🌐</span><span class="langMeta"><span class="langLabel">FROM</span><span class="langName" id="inputName">Auto-detect</span></span></button>
         <button class="swap" id="swap" aria-label="Swap languages">⇄</button>
@@ -147,7 +156,6 @@
       <input type="hidden" id="outputLang" value="fr-FR" />
       <div class="sourceHint" id="detectedLanguage" role="status" aria-live="polite">Language will be detected as you speak</div>
 
-      <div class="sourceMode"><button class="sourceBtn active" id="micSourceBtn" type="button">Microphone</button><button class="sourceBtn" id="meetingSourceBtn" type="button">Meeting audio</button><button class="sourceBtn" id="conversationSourceBtn" type="button">Conversation</button></div>
       <div class="sourceHint" id="sourceHint">Microphone mode listens to your voice.</div>
       <div class="importAudio"><a href="/voice-note.html">Import audio</a></div>
       <section id="twoPersonConversation" aria-label="Two-person conversation" hidden>
