@@ -173,6 +173,64 @@ test('speech-token timeout covers JSON body after headers',async()=>{
   assert.ok(timeout,'timeout must remain active until token JSON finishes');
   timeout.fn();await run('listening');assert.equal(signal.aborted,true);
 });
+
+test('normal mode prepares capture during permission and keeps the first audio while the token loads',async()=>{
+  const clock=fakeTimers();
+  const startup=[];
+  let grantPermission,resolveToken,capturePort;
+  const track={addEventListener(){},stop(){}};
+  const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+  const token=new Promise(resolve=>{resolveToken=resolve});
+  const node=()=>({connect(){},disconnect(){}});
+  class AudioContext {
+    sampleRate=24000;
+    state='suspended';
+    destination={};
+    audioWorklet={addModule:async()=>{startup.push('worklet')}};
+    async resume(){startup.push('resume');this.state='running'}
+    createMediaStreamSource(){return node()}
+    createGain(){return {...node(),gain:{value:1}}}
+    async close(){}
+  }
+  class AudioWorkletNode {
+    port={close(){}};
+    constructor(){capturePort=this.port}
+    connect(){}
+    disconnect(){}
+  }
+  const {run,document}=app({...clock,AudioWorkletNode,window:{addEventListener(){},AudioContext},
+    navigator:{onLine:true,mediaDevices:{getUserMedia(){
+      startup.push('permission');
+      return new Promise(resolve=>{grantPermission=resolve});
+    }}},
+    fetch:()=>{startup.push('token');return token},
+    createGateway:()=>({transcriptionModel:()=>({})}),
+    streamTranscribe:({audio})=>({fullStream:(async function*(){
+      const reader=audio.getReader();
+      try{
+        const {value}=await reader.read();
+        assert.equal(value.byteLength,960);
+        assert.equal(new DataView(value.buffer).getInt16(0,true),8191);
+        yield {type:'transcript-partial',id:'first',text:'Bonjour'};
+        await reader.read();
+      }finally{reader.releaseLock()}
+    })()})
+  });
+  const speech=document.getElementById('speechState');
+  document.getElementById('mic').onclick();
+  assert.deepEqual(startup,['permission','resume','worklet','token']);
+  assert.equal(speech.textContent,'Connecting');
+  grantPermission(stream);
+  await tick();
+  assert.equal(speech.textContent,'Connecting');
+  capturePort.onmessage({data:new Float32Array(480).fill(0.25)});
+  assert.equal(speech.textContent,'Listening');
+  resolveToken({ok:true,json:async()=>({token:'ephemeral'})});
+  await tick();
+  assert.equal(document.getElementById('transcript').textContent,'Bonjour');
+  await run('stopListening()');
+});
+
 test('old speech failure cannot mark a new session as microphone blocked',async()=>{
   const clock=fakeTimers();let closeOld;
   const {run,context}=app({...clock,navigator:{onLine:true,mediaDevices:{getUserMedia(){}}},console:{log(){},warn(){},error(){}},

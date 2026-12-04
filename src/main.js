@@ -689,44 +689,54 @@ const cancelMp3Btn=document.getElementById('cancelMp3');
 if(cancelMp3Btn)cancelMp3Btn.onclick=()=>mp3Controller?.abort();
 
 
-async function createMicrophonePcmStream(sessionId){
+async function createMicrophonePcmStream(sessionId,onFirstFrame){
   // Request capture before awaiting the network token: iOS requires a user gesture.
-  let capturedStream;
-  if(audioSourceMode==='meeting'){
-    if(!navigator.mediaDevices?.getDisplayMedia)throw new Error('Meeting audio capture is not supported in this browser. Use Chrome or Edge on desktop.');
-    capturedStream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true,systemAudio:'include',surfaceSwitching:'include'});
-    if(!capturedStream.getAudioTracks().length){
-      capturedStream.getTracks().forEach(t=>t.stop());
-      throw new Error('No meeting audio was shared. Choose the meeting tab/screen and enable Share audio.');
+  const meeting=audioSourceMode==='meeting';
+  let acceptingStream=true;
+  const captureIsCurrent=()=>acceptingStream&&wantsListening&&sessionId===transcriptionSession;
+  const requestMedia=async()=>{
+    let stream;
+    if(meeting){
+      if(!navigator.mediaDevices?.getDisplayMedia)throw new Error('Meeting audio capture is not supported in this browser. Use Chrome or Edge on desktop.');
+      stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true,systemAudio:'include',surfaceSwitching:'include'});
+      if(!stream.getAudioTracks().length){
+        stream.getTracks().forEach(t=>t.stop());
+        throw new Error('No meeting audio was shared. Choose the meeting tab/screen and enable Share audio.');
+      }
+    }else{
+      stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,
+        autoGainControl:document.getElementById('audioProfile').value!=='nearby'},video:false});
     }
-  }else{
-    capturedStream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,
-      autoGainControl:document.getElementById('audioProfile').value!=='nearby'},video:false});
+    if(!captureIsCurrent()){
+      stream.getTracks().forEach(t=>t.stop());
+      throw new DOMException('Capture cancelled','AbortError');
+    }
+    mediaStream=stream;
+  };
+  const mediaTask=requestMedia();
+  let captureContext,useWorklet;
+  try{
+    // Keep meeting capture's media picker ahead of audio setup.
+    if(meeting)await mediaTask;
+    if(!captureIsCurrent())throw new DOMException('Capture cancelled','AbortError');
+    captureContext=new (window.AudioContext||window.webkitAudioContext)({sampleRate:24000,latencyHint:'interactive'});
+    audioContext=captureContext;
+    useWorklet=Boolean(captureContext.audioWorklet&&typeof AudioWorkletNode!=='undefined');
+    await Promise.all([
+      mediaTask,
+      captureContext.state==='suspended'?captureContext.resume():undefined,
+      useWorklet?captureContext.audioWorklet.addModule('/pcm-worklet.js'):undefined
+    ]);
+  }catch(error){
+    acceptingStream=false;
+    // Audio setup can fail before the browser resolves its permission prompt.
+    void mediaTask.catch(()=>{});
+    throw error;
   }
-  // A delayed permission prompt must not revive a stopped recording.
-  if(!wantsListening||sessionId!==transcriptionSession){
-    capturedStream.getTracks().forEach(t=>t.stop());
-    const cancelled=new Error('Microphone capture cancelled');
-    cancelled.name='AbortError';
-    throw cancelled;
-  }
-  mediaStream=capturedStream;
-  const captureContext=new (window.AudioContext||window.webkitAudioContext)({sampleRate:24000,latencyHint:'interactive'});
-  audioContext=captureContext;if(captureContext.state==='suspended')await captureContext.resume();
-  if(!wantsListening||sessionId!==transcriptionSession){
-    capturedStream.getTracks().forEach(t=>t.stop());
-    try{await captureContext.close()}catch{}
-    const cancelled=new Error('Microphone capture cancelled');
-    cancelled.name='AbortError';
-    throw cancelled;
-  }
-  sourceNode=audioContext.createMediaStreamSource(mediaStream);
-  if(audioContext.audioWorklet&&typeof AudioWorkletNode!=='undefined'){
-    await audioContext.audioWorklet.addModule('/pcm-worklet.js');
-    if(!wantsListening||sessionId!==transcriptionSession)throw new DOMException('Capture cancelled','AbortError');
-    processorNode=new AudioWorkletNode(audioContext,'pcm-capture');
-  }else processorNode=audioContext.createScriptProcessor(1024,1,1);
-  muteNode=audioContext.createGain();muteNode.gain.value=0;
+  if(!captureIsCurrent())throw new DOMException('Capture cancelled','AbortError');
+  sourceNode=captureContext.createMediaStreamSource(mediaStream);
+  processorNode=useWorklet?new AudioWorkletNode(captureContext,'pcm-capture'):captureContext.createScriptProcessor(1024,1,1);
+  muteNode=captureContext.createGain();muteNode.gain.value=0;
   const buffer=createPcmBuffer(()=>{
     diagnosticState.audioGap=true;
     renderDiagnostics();
@@ -743,6 +753,10 @@ async function createMicrophonePcmStream(sessionId){
       voiceMs+=samples.length*1000/captureContext.sampleRate;
     }
     buffer.push(floatTo16BitPCM(resampleTo24k(samples,captureContext.sampleRate)));
+    if(onFirstFrame){
+      onFirstFrame();
+      onFirstFrame=null;
+    }
   };
   if(processorNode.port)processorNode.port.onmessage=e=>receive(e.data);
   else processorNode.onaudioprocess=e=>receive(e.inputBuffer.getChannelData(0));
@@ -751,7 +765,7 @@ async function createMicrophonePcmStream(sessionId){
     if(isListening)recoverSpeech(true);
     else void cleanupAudio();
   },{once:true}));
-  sourceNode.connect(processorNode);processorNode.connect(muteNode);muteNode.connect(audioContext.destination);
+  sourceNode.connect(processorNode);processorNode.connect(muteNode);muteNode.connect(captureContext.destination);
   return buffer;
 }
 
@@ -895,9 +909,10 @@ async function startListening(isReconnect=false){
   setDiagnostic('network','ok');
 
   const sessionId=++transcriptionSession;
+  const normalStartup=audioSourceMode==='mic'&&!isReconnect;
   isListening=true;
   mic.classList.add('listening');mic.setAttribute('aria-label','Stop listening');mic.setAttribute('aria-pressed','true');mic.textContent='■';
-  statusEl.innerHTML='<span class="liveDot"></span>'+(isReconnect?'Reconnecting…':'Starting microphone…');
+  statusEl.textContent=isReconnect?'Reconnecting…':'Starting microphone…';
   speechState.textContent=isReconnect?'Reconnecting…':'Connecting';
 
   if(!isReconnect){
@@ -918,7 +933,11 @@ async function startListening(isReconnect=false){
     const sessionController=new AbortController();speechController=sessionController;
     setDiagnostic('microphone','pending');
     // Prompt for capture from the tap, while the service token loads in parallel.
-    const captureTask=microphoneBuffer||createMicrophonePcmStream(sessionId);
+    const captureTask=microphoneBuffer||createMicrophonePcmStream(sessionId,normalStartup?()=>{
+      if(!isListening||sessionId!==transcriptionSession||receivedRealtimeEvent)return;
+      statusEl.innerHTML='<span class="liveDot"></span>Listening — preparing live text…';
+      speechState.textContent='Listening';
+    }:undefined);
     setDiagnostic('token','pending');
     const tokenTimeout=setTimeout(()=>sessionController.abort(),20_000);
     const compareWithWhisper=new URLSearchParams(window.location?.search).get('speech')==='whisper';
@@ -949,9 +968,9 @@ async function startListening(isReconnect=false){
       abortSignal:sessionController.signal
     });
 
-    if(!conversation.isFinishing)statusEl.innerHTML='<span class="liveDot"></span>'+(
+    if(!normalStartup&&!conversation.isFinishing)statusEl.innerHTML='<span class="liveDot"></span>'+(
       conversation.sourceLanguage?'Listening — tap Finish speaking when done':'Listening — tap again to stop');
-    speechState.textContent='Listening';
+    if(!normalStartup)speechState.textContent='Listening';
     noteUse(activeSpeechLanguage());
 
     for await(const part of result.fullStream){
@@ -962,6 +981,7 @@ async function startListening(isReconnect=false){
         receivedRealtimeEvent=true;
         reconnectAttempts=0;
         setDiagnostic('realtime','ok');
+        if(normalStartup)statusEl.innerHTML='<span class="liveDot"></span>Listening — tap again to stop';
       }
       lastTranscriptAt=Date.now();voiceMs=0;
       const segment=speechSegments.get(part.id)||{text:'',final:false};
