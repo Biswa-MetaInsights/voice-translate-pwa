@@ -391,6 +391,48 @@ test('a late speculative preview cannot overwrite the completed English phrase',
   assert.equal(document.getElementById('translation').textContent,'Hello');
 });
 
+test('slow interim requests finish while more words arrive and a new stream never rolls back the readable draft',async()=>{
+  const clock=fakeTimers();
+  const requests=[];
+  const {run,document}=app({...clock,requestTranslation:(job,{onProgress,signal})=>new Promise(resolve=>requests.push({job,onProgress,signal,resolve}))});
+  const box=document.getElementById('translation');
+  run("queueFinalTranslation('Bonjour.')");await tick();
+  requests[0].resolve({translation:'Hello.'});await tick();
+  const first=box.children[0].children[0];
+  const firePreview=()=>{
+    const timerId=run('translateTimer');
+    const timer=clock.timers.get(timerId);
+    clock.timers.delete(timerId);
+    timer.fn();
+  };
+  run("scheduleTranslation('On se retrouve vendredi')");firePreview();
+  requests[1].onProgress('We will meet');
+  run("scheduleTranslation('On se retrouve vendredi à dix heures');scheduleTranslation('On se retrouve vendredi à dix heures trente')");
+  assert.equal(requests[1].signal.aborted,false);
+  assert.equal(run('translateTimer'),null);
+  requests[1].resolve({translation:'We will meet on Friday.'});await tick();
+  firePreview();
+  assert.match(requests[2].job.text,/dix heures trente/);
+  requests[2].onProgress('We');
+  assert.equal(box.textContent,'Hello. We will meet on Friday.');
+  requests[2].onProgress('We will meet on Friday at 10:30.');
+  requests[2].onProgress('');
+  assert.equal(box.textContent,'Hello. We will meet on Friday.');
+  run("queueFinalTranslation('On se retrouve vendredi à dix heures trente.');scheduleTranslation('Apportez un cahier')");
+  await tick();
+  assert.equal(requests[2].signal.aborted,true);
+  requests[3].onProgress('See you');
+  assert.equal(box.textContent,'Hello. We will meet on Friday.');
+  requests[3].resolve({translation:'See you Friday at 10:30.'});await tick();
+  assert.equal(box.textContent,'Hello. See you Friday at 10:30.');
+  assert.equal(box.children[0].children[0],first);
+  firePreview();
+  assert.equal(requests[4].job.text,'Apportez un cahier');
+  requests[4].resolve({translation:'Bring a notebook.'});await tick();
+  requests[2].resolve({translation:'Stale text'});await tick();
+  assert.equal(box.textContent,'Hello. See you Friday at 10:30. Bring a notebook.');
+});
+
 test('MP3 download snapshots completed turns and live translation continues while it is prepared',async()=>{
   let finishExport,snapshot,saved=0;
   const {run,document}=app({
