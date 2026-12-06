@@ -113,8 +113,8 @@ export function createIntegrationService({ store, tenants, clock = Date.now, tim
     const job = store.claim(clock(), timeoutMs + 5000);
     if (!job) return false;
     const adapter = configurations.get(job.tenant)?.connectors.get(job.connector)?.get(job.operation);
-    if (!adapter) {
-      store.finish(job, 'failed', clock());
+    if (!adapter || (job.delivery_uncertain && adapter.replaySafe !== true)) {
+      store.finish(job, job.delivery_uncertain ? 'needs_review' : 'failed', { now: clock() });
       return true;
     }
 
@@ -135,12 +135,15 @@ export function createIntegrationService({ store, tenants, clock = Date.now, tim
     }
 
     // Only adapters that guarantee vendor-side deduplication may retry ambiguous outcomes.
+    const uncertain = !['delivered', 'rejected', 'retry'].includes(outcome);
     const retryable = outcome === 'retry' || (outcome === 'uncertain' && adapter.replaySafe === true);
     let status = 'needs_review';
     if (outcome === 'delivered') status = 'delivered';
-    if (outcome === 'rejected' || outcome === 'retry') status = 'failed';
+    if (!job.delivery_uncertain && (outcome === 'rejected' || outcome === 'retry')) status = 'failed';
     if (retryable && job.attempts < maxAttempts) status = 'queued';
-    store.finish(job, status, clock() + retryMs * 2 ** (job.attempts - 1));
+    const now = clock();
+    store.finish(job, status, { now, uncertain,
+      due: status === 'queued' ? now + retryMs * 2 ** (job.attempts - 1) : now });
     return true;
   }
 

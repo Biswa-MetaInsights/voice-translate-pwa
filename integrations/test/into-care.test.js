@@ -3,12 +3,7 @@ import assert from 'node:assert/strict';
 import { createIntoCareClient, IntoCareApiError } from '../connectors/into-care/client.js';
 import { buildIntoCareDraft } from '../connectors/into-care/draft.js';
 
-const response = (status, data = {}) => ({
-  ok: status >= 200 && status < 300,
-  status,
-  headers: { get: () => 'application/json' },
-  text: async () => JSON.stringify(data)
-});
+const response = (status, data = {}) => Response.json(data, { status });
 
 test('rejects insecure base URLs', () => {
   for (const baseUrl of ['http://example.test/api', 'https://x:y@example.test/api', 'javascript:alert(1)']) {
@@ -84,6 +79,70 @@ test('vendor response error does not expose sensitive content', async () => {
     assert.doesNotMatch(err.message, /patient-name|mock-token/);
     return true;
   });
+});
+
+test('a late token after caller cancellation cannot initiate a vendor request', async () => {
+  const controller = new AbortController();
+  let releaseToken, tokenSignal, fetches = 0;
+  const client = createIntoCareClient({
+    baseUrl: 'https://example.test/v1',
+    tokenProvider: ({ signal }) => {
+      tokenSignal = signal;
+      return new Promise(resolve => { releaseToken = resolve; });
+    },
+    fetchImpl: async () => { fetches++; return response(200); }
+  });
+  const request = client.request('residents', { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(request, IntoCareApiError);
+  releaseToken('mock-token-123');
+  await Promise.resolve();
+  assert.equal(tokenSignal.aborted, true);
+  assert.equal(fetches, 0);
+});
+
+test('the client deadline includes stalled token acquisition', async () => {
+  let signal;
+  const client = createIntoCareClient({
+    baseUrl: 'https://example.test/v1', timeoutMs: 1000,
+    tokenProvider: input => { signal = input?.signal; return new Promise(() => {}); },
+    fetchImpl: async () => assert.fail('Unexpected vendor request')
+  });
+  await assert.rejects(client.request('residents'), IntoCareApiError);
+  assert.equal(signal.aborted, true);
+});
+
+test('authentication failures are sanitized and oversized vendor streams are cancelled', async () => {
+  const client = createIntoCareClient({
+    baseUrl: 'https://example.test/v1',
+    tokenProvider: async () => { throw new Error('synthetic-secret'); }
+  });
+  await assert.rejects(client.request('residents'), { message: 'into.care request failed' });
+
+  let cancelled = false;
+  const large = createIntoCareClient({
+    baseUrl: 'https://example.test/v1', tokenProvider: async () => 'mock-token-123',
+    fetchImpl: async () => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(256 * 1024 + 1)); },
+      cancel() { cancelled = true; }
+    }))
+  });
+  await assert.rejects(large.request('residents'), IntoCareApiError);
+  assert.equal(cancelled, true);
+});
+
+test('abort after vendor headers cancels a stalled response body', async () => {
+  const controller = new AbortController();
+  let cancelled = false;
+  const client = createIntoCareClient({
+    baseUrl: 'https://example.test/v1', tokenProvider: async () => 'mock-token-123',
+    fetchImpl: async () => new Response(new ReadableStream({ cancel() { cancelled = true; } }))
+  });
+  const request = client.request('residents', { signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(request, IntoCareApiError);
+  assert.equal(cancelled, true);
 });
 
 test('draft preserves originals and flags uncertain translation for review', () => {

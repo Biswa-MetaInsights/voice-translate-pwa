@@ -4,9 +4,38 @@
  */
 export class IntoCareApiError extends Error {
   constructor(status = 0) {
+    if (!Number.isInteger(status) || status < 100 || status > 599) status = 0;
     super(status ? 'into.care request failed (HTTP ' + status + ')' : 'into.care request failed');
     this.name = 'IntoCareApiError';
     this.status = status;
+  }
+}
+
+const maxResponseBytes = 256 * 1024;
+
+async function readResponseText(body, signal) {
+  if (!body) return '';
+  const reader = body.getReader();
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener('abort', cancel, { once: true });
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let bytes = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maxResponseBytes) throw new IntoCareApiError();
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch (error) {
+    cancel();
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
 }
 
@@ -60,36 +89,49 @@ export function createIntoCareClient({
         }
       }
 
-      const token = await tokenProvider();
-      if (typeof token !== 'string' || token.length < 8 || /\s/.test(token)) {
-        throw new Error('into.care bearer token unavailable');
-      }
-      const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json' };
-      if (json !== undefined) headers['Content-Type'] = 'application/json';
-      if (write) headers['Idempotency-Key'] = idempotencyKey;
-
-      let response;
+      const timeout = new AbortController();
+      const deadline = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+      const timer = setTimeout(() => timeout.abort(), timeoutMs);
+      let abort;
       try {
-        response = await fetchImpl(url.href, {
-          method: verb, headers,
-          ...(json !== undefined ? { body: JSON.stringify(json) } : {}),
-          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
-          redirect: 'error', cache: 'no-store'
+        deadline.throwIfAborted();
+        const aborted = new Promise((_, reject) => {
+          abort = () => reject(new IntoCareApiError());
+          deadline.addEventListener('abort', abort, { once: true });
         });
-      } catch {
-        // Never leak bearer tokens, clinical notes or vendor responses in errors.
-        throw new IntoCareApiError();
+        const exchange = async () => {
+          const token = await tokenProvider({ signal: deadline });
+          deadline.throwIfAborted();
+          if (typeof token !== 'string' || token.length < 8 || /\s/.test(token)) {
+            throw new IntoCareApiError();
+          }
+          const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json' };
+          if (json !== undefined) headers['Content-Type'] = 'application/json';
+          if (write) headers['Idempotency-Key'] = idempotencyKey;
+          const response = await fetchImpl(url.href, {
+            method: verb, headers,
+            ...(json !== undefined ? { body: JSON.stringify(json) } : {}),
+            signal: deadline, redirect: 'error', cache: 'no-store'
+          });
+          if (deadline.aborted || !response.ok ||
+              Number(response.headers.get('content-length')) > maxResponseBytes) {
+            void response.body?.cancel().catch(() => {});
+            deadline.throwIfAborted();
+            throw new IntoCareApiError(response.ok ? 0 : response.status);
+          }
+          if (response.status === 204) return { status: 204, data: null };
+          const raw = await readResponseText(response.body, deadline);
+          const isJson = response.headers.get('content-type')?.includes('application/json');
+          return { status: response.status, data: raw ? (isJson ? JSON.parse(raw) : raw) : null };
+        };
+        return await Promise.race([exchange(), aborted]);
+      } catch (error) {
+        // Preserve only a sanitized status, never upstream message text.
+        throw new IntoCareApiError(error instanceof IntoCareApiError ? error.status : 0);
+      } finally {
+        clearTimeout(timer);
+        if (abort) deadline.removeEventListener('abort', abort);
       }
-
-      if (!response.ok) throw new IntoCareApiError(response.status);
-      if (response.status === 204) return { status: 204, data: null };
-      const raw = await response.text();
-      if (!raw) return { status: response.status, data: null };
-      if (!response.headers.get('content-type')?.includes('application/json')) {
-        return { status: response.status, data: raw };
-      }
-      try { return { status: response.status, data: JSON.parse(raw) }; }
-      catch { throw new IntoCareApiError(); }
     }
   });
 }

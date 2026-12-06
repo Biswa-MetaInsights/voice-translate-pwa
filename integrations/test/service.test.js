@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createIntegrationService } from '../service.js';
 import { openStore } from '../store.js';
@@ -146,6 +147,54 @@ test('a replay-safe adapter recovers from an ambiguous failure', async t => {
   app.advance(10);
   await app.runNext();
   assert.equal((await app.request({ id }))[1].status, 'delivered');
+});
+
+test('a later rejection does not erase possible delivery from an earlier attempt', async t => {
+  let calls = 0;
+  const app = await setup(t, { replaySafe: true, deliver: async () => ++calls === 1 ? 'uncertain' : 'rejected' });
+  const [, { id }] = await app.request();
+  await app.runNext();
+  app.advance(10);
+  await app.start().runNext();
+  assert.deepEqual(await app.request({ id }), [200, { id, status: 'needs_review', attempts: 2 }]);
+  assert.equal(app.store.get('first', id).payload, null);
+});
+
+test('a late completion enters review even before another worker sweeps its expired lease', async t => {
+  let app;
+  app = await setup(t, { deliver: async () => {
+    app.advance(5030);
+    return 'delivered';
+  } });
+  const [, { id }] = await app.request();
+  assert.equal(await app.runNext(), true);
+  assert.deepEqual(await app.request({ id }), [200, { id, status: 'needs_review', attempts: 1 }]);
+  assert.equal(app.store.get('first', id).payload, null);
+  assert.equal(await app.start().runNext(), false);
+});
+
+test('upgrading a SQLite file treats older queued retries conservatively', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'integration-upgrade-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'jobs.sqlite');
+  const store = openStore(path);
+  const job = store.add({ tenant: 'first', key: 'legacy-id', connector: 'mock',
+    operation: 'send', fingerprint: 'synthetic', payload: '{}', now: 100 });
+  store.close();
+  const legacy = new DatabaseSync(path);
+  legacy.exec(`
+    ALTER TABLE jobs DROP COLUMN delivery_uncertain;
+    UPDATE jobs SET attempts = 1;
+  `);
+  legacy.close();
+  const upgraded = openStore(path);
+  try {
+    const pending = upgraded.get('first', job.id);
+    assert.equal(pending.delivery_uncertain, 1);
+    assert.equal(pending.request_key, 'legacy-id');
+  } finally {
+    upgraded.close();
+  }
 });
 
 test('persisted work survives reopening and an expired worker lease is never replayed', async t => {
