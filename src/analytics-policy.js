@@ -1,5 +1,5 @@
 const PUBLIC_HOSTS = new Set(['voicetranslator.eu', 'www.voicetranslator.eu']);
-const PUBLIC_PAGES = new Set(['/', '/index.html', '/install.html', '/privacy.html']);
+const PUBLIC_PAGES = new Set(['/', '/index.html', '/install.html', '/privacy.html', '/care-homes.html']);
 
 export function canMeasureTraffic(location, navigator) {
   return location.protocol === 'https:' && PUBLIC_HOSTS.has(location.hostname)
