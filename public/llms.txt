@@ -1,0 +1,11 @@
+# VoiceTranslator.eu
+
+> Free live voice translation in the browser. Speak into the microphone, translate meeting audio, or run a two-person conversation in different languages. Automatic language detection, spoken playback and MP3 export. 60+ languages, no sign-in, no app download. Made by Metainsights BV (https://metainsights.eu).
+
+## Pages
+
+- [Live voice translator](https://www.voicetranslator.eu/): the translator itself, with FAQ
+- [Translation for care homes](https://www.voicetranslator.eu/care-homes.html): how care staff and residents who speak different languages use it
+- [Voice notes](https://www.voicetranslator.eu/voice-note.html): translate a saved or shared audio file
+- [Install on your phone](https://www.voicetranslator.eu/install.html)
+- [Privacy](https://www.voicetranslator.eu/privacy.html)

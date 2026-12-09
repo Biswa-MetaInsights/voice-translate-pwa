@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /traffic.html
+
+Sitemap: https://www.voicetranslator.eu/sitemap.xml
