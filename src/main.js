@@ -560,21 +560,22 @@ function resampleTo24k(samples,inputRate){if(inputRate===24000)return samples;co
 
 // Session content stays in memory. Only the last three source phrases are sent
 // as context; the entire growing conversation is never repeatedly translated.
-let recentSourcePhrases=[],pendingTranslations=0,translationFailures=false;
+let recentSourcePhrases=[],pendingTranslations=0,translationFailures=false,completedPreview='';
 const finalTranslations=new OrderedTranslationQueue({
   run:async(job,signal,onProgress)=>{
     const started=performance.now();
     const result=await requestTranslation(job,{signal,onProgress});
     return {...result,endToEndMs:Math.round(performance.now()-job.capturedAt),requestMs:Math.round(performance.now()-started)};
   },
-  onProgress:text=>{translatedInterim=normalizeSpaces(text);showTranslatedText()},
+  onProgress:showTranslationProgress,
   onPending:count=>{
     pendingTranslations=count;
     const el=document.getElementById('queueState');
     if(el)el.textContent=count>2?'Catching up · '+count+' phrases':count?'Translating…':'';
+    if(!count&&previewText)scheduleTranslation(previewText);
   },
   onCommit:({job,result,error})=>{
-    translatedInterim='';
+    translatedInterim=completedPreview='';
     conversationTurns.push({source:job.text,translation:error?'':result.translation});
     updateMp3Availability();
     if(error){
@@ -594,6 +595,14 @@ const finalTranslations=new OrderedTranslationQueue({
   }
 });
 function showTranslatedText(){setTranslation(translatedCommitted,translatedInterim)}
+function showTranslationProgress(text){
+  const draft=normalizeSpaces(text);
+  // Keep the readable draft while a newer stream starts again at its first word.
+  if(draft&&draft.length<translatedInterim.length)return;
+  // A provider reset retracts its partial output. Keep any completed preview.
+  translatedInterim=draft||completedPreview;
+  showTranslatedText();
+}
 function resetTranslationPipeline(retranslateHistory=false){
   ++translationEpoch;++translateSequence;cancelVoice();
   clearTimeout(translateTimer);translateTimer=null;previewText='';sourceLanguageSample='';sourceLanguageVersion++;
@@ -602,7 +611,7 @@ function resetTranslationPipeline(retranslateHistory=false){
   recentSourcePhrases=[];translationFailures=false;
   conversationTurns=[];updateMp3Availability();
   document.getElementById('retryTranslation').hidden=true;
-  translatedCommitted='';translatedInterim='';lastInterimText='';lastRequestedText='';lastPreviewAt=0;
+  translatedCommitted='';translatedInterim='';completedPreview='';lastInterimText='';lastRequestedText='';lastPreviewAt=0;
   showDetectedLanguage(null);showTranslatedText();translationState.textContent='';
   if('speechSynthesis' in window)speechSynthesis.cancel();
   if(retranslateHistory&&committedTranscript)queueFinalTranslation(committedTranscript,{speak:false});
@@ -611,7 +620,7 @@ function resetTranslationPipeline(retranslateHistory=false){
 function scheduleTranslation(text){
   if(conversation.sourceLanguage)return;
   previewText=normalizeSpaces(text||'');
-  if(!previewText||pendingTranslations||previewText===lastInterimText||translateTimer!==null)return;
+  if(!previewText||pendingTranslations||translateController||previewText===lastInterimText||translateTimer!==null)return;
   // Keep the first timer while words arrive and translate the newest snapshot.
   const untilReady=Math.max(0,1500-(Date.now()-lastPreviewAt));
   translateTimer=setTimeout(()=>{
@@ -620,23 +629,33 @@ function scheduleTranslation(text){
   },Math.max(180,untilReady));
 }
 async function translateText(text){
-  if(!text||text===lastInterimText||pendingTranslations)return;
+  if(!text||text===lastInterimText||pendingTranslations||translateController)return;
   const epoch=translationEpoch,seq=++translateSequence;
   const detectionVersion=sourceLanguageVersion;
-  if(translateController)translateController.abort();
   const controller=new AbortController();translateController=controller;
   lastInterimText=text;lastPreviewAt=Date.now();
   try{
     const data=await requestTranslation({text:text.slice(-2400),sourceLanguage:input.value,targetLanguage:output.value,quality:'fast',context:recentSourcePhrases},
       {signal:controller.signal,onProgress:translation=>{
-        if(epoch===translationEpoch&&seq===translateSequence&&!pendingTranslations){translatedInterim=translation;showTranslatedText()}
+        if(epoch===translationEpoch&&seq===translateSequence&&!pendingTranslations)showTranslationProgress(translation);
       }});
     if(epoch!==translationEpoch||seq!==translateSequence||pendingTranslations)return;
     if(input.value==='auto'&&detectionVersion===sourceLanguageVersion&&data.detectedLanguage){
       showDetectedLanguage(data.detectedLanguage);
     }
-    translatedInterim=normalizeSpaces(data.translation||'');showTranslatedText();translationState.textContent='Preview';
-  }catch(error){if(error.name!=='AbortError'&&epoch===translationEpoch&&seq===translateSequence)lastInterimText=''}
+    translatedInterim=completedPreview=normalizeSpaces(data.translation||'');
+    showTranslatedText();translationState.textContent='Preview';
+  }catch(error){
+    if(epoch===translationEpoch&&seq===translateSequence){
+      lastInterimText='';
+      showTranslationProgress('');
+    }
+  }finally{
+    if(translateController===controller){
+      translateController=null;
+      if(previewText!==text)scheduleTranslation(previewText);
+    }
+  }
 }
 function queueFinalTranslation(phrase,{speak=true}={}){
   const text=normalizeSpaces(phrase||'');if(!text)return;
@@ -826,7 +845,7 @@ function startBrowserFallback(){
       const finalPhrase=normalizeSpaces(finalChunk);
       commitCapturedSpeech(finalPhrase);
       interimTranscript=interim;
-      setTranscript();
+      setTranscript();scheduleTranslation(interimTranscript);
     }else{
       interimTranscript=interim;
       setTranscript();scheduleTranslation(interimTranscript);
