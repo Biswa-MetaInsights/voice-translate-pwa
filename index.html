@@ -71,8 +71,8 @@
     .sourceHint{max-width:440px;margin:9px auto 0;color:var(--muted);font-size:.72rem;line-height:1.4;text-align:center}
     [hidden]{display:none!important}
     .conversationGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-    .conversationGrid label{display:grid;gap:6px;min-width:0;font-weight:750}
-    .conversationGrid select,.turnButton{width:100%;min-height:48px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);font:inherit}
+    .participantSetup{display:grid;gap:10px;min-width:0}.participantSetup input{box-sizing:border-box;min-width:0}.turnButton{overflow-wrap:anywhere}.conversationGrid label{display:grid;gap:6px;min-width:0;font-weight:750}
+    .conversationGrid input[type="text"],.conversationGrid select,.turnButton{width:100%;min-height:48px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);font:inherit}
     .turnButton{min-height:64px;font-weight:800;overflow-wrap:anywhere}
     .turnButton[data-next="true"]:enabled{border-color:var(--accent);background:var(--surface2)}
     .turnButton[aria-pressed="true"]{background:var(--accent);color:var(--accentText)}
@@ -191,8 +191,8 @@
         <div id="conversationStatusSlot"></div>
         <div class="panel" id="conversationSetup">
           <div class="conversationGrid">
-            <label>Person 1 language <select id="personOneLanguage"></select></label>
-            <label>Person 2 language <select id="personTwoLanguage"></select></label>
+            <div class="participantSetup"><label>Person 1 name (optional)<input id="personOneName" type="text" maxlength="60" autocomplete="off" placeholder="Your name"></label><label>Language <select id="personOneLanguage"></select></label></div>
+            <div class="participantSetup"><label>Person 2 name (optional)<input id="personTwoName" type="text" maxlength="60" autocomplete="off" placeholder="Other person"></label><label>Language <select id="personTwoLanguage"></select></label></div>
           </div>
           <div class="conversationOptions"><button class="btn primary" id="beginConversation" type="button">Start conversation</button></div>
         </div>
