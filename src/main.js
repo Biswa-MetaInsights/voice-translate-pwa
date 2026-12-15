@@ -124,7 +124,7 @@ let conversationTurns=[],mp3Controller=null,mp3Url=null;
 const downloadMp3Btn=document.getElementById('downloadMp3');
 let liveVoicePauseTimer=null;
 let lastLiveVoiceSource='';
-let audioSourceMode='mic';
+let audioSourceMode='conversation';
 let speechController=null,healthTimer=null,healthStartedAt=0,lastAudioAt=0,lastVoiceAt=0,lastTranscriptAt=0,voiceMs=0;
 let speechRecoveryRunning=false;
 let preferWhisper=false;
@@ -263,7 +263,7 @@ let favorites=store.get('vt-favorites',['en-US','fr-FR']);
 let recents=store.get('vt-recents',['en-US','fr-FR']);
 let counts=store.get('vt-counts',{});
 liveVoiceEnabled=store.get('vt-live-voice',false);
-audioSourceMode=store.get('vt-audio-source','mic');
+audioSourceMode='conversation';
 
 function language(code){return code==='auto'?AUTO_LANGUAGE:LANGUAGES.find(l=>l.code===code)||LANGUAGES[0]}
 function showDetectedLanguage(code,provisional=false){
