@@ -17,7 +17,7 @@ function app(extra={}){
   const document=createDocument();
   document.getElementById('inputLang').value='fr-FR';document.getElementById('outputLang').value='en-US';
   const context=vm.createContext({document,navigator:{onLine:true,mediaDevices:{}},window:{addEventListener(){}},
-    localStorage:{getItem(){return null},setItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,console,AbortController,
+    localStorage:{getItem(){return null},setItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,console,AbortController,
     createLiveText,OrderedTranslationQueue,requestTranslation:async()=>({translation:'Hello'}),splitPhrases,shouldRecover,speechProviderOptions,createPcmBuffer,guessSourceLanguage,LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,URLSearchParams,performance,...extra});
   vm.runInContext(frontend,context);return {context,document,run:code=>vm.runInContext(code,context)};
 }
@@ -143,7 +143,7 @@ test('continuous word updates keep the first preview timer and show a likely lan
   assert.equal(label.textContent,'Likely: French');
   assert.equal(clock.timers.size,1);
   assert.equal(clock.timers.get(timer),scheduled);
-  assert.equal(scheduled.ms,180);
+  assert.equal(scheduled.ms,100);
   scheduled.fn();
   assert.equal(requests[0].text,'Bonjour comment allez-vous');
   assert.equal(requests[0].sourceLanguage,'auto');
@@ -169,7 +169,7 @@ test('speech-token timeout covers JSON body after headers',async()=>{
     return {ok:true,status:200,json:()=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true}))};
   }});
   run('createMicrophonePcmStream=async()=>null;wantsListening=true;var listening=startListening()');await tick();
-  const timeout=[...clock.timers.values()].find(x=>x.ms===20_000);
+  const timeout=[...clock.timers.values()].find(x=>x.ms===12_000);
   assert.ok(timeout,'timeout must remain active until token JSON finishes');
   timeout.fn();await run('listening');assert.equal(signal.aborted,true);
 });
@@ -217,6 +217,7 @@ test('normal mode prepares capture during permission and keeps the first audio w
     })()})
   });
   const speech=document.getElementById('speechState');
+  await document.getElementById('micSourceBtn').onclick();
   document.getElementById('mic').onclick();
   assert.deepEqual(startup,['permission','resume','worklet','token']);
   assert.equal(speech.textContent,'Connecting');
@@ -399,6 +400,7 @@ test('MP3 download snapshots completed turns and live translation continues whil
     requestTranslation:async job=>({translation:job.text==='Bonjour'?'Hello':'Thank you'})
   });
   const download=document.getElementById('downloadMp3'),link=document.getElementById('mp3Save');link.click=()=>saved++;
+  await document.getElementById('micSourceBtn').onclick();
   run("queueFinalTranslation('Bonjour')");await tick();assert.equal(download.disabled,false);
   const exporting=download.onclick();
   run("queueFinalTranslation('Merci')");await tick();
@@ -412,6 +414,7 @@ test('MP3 download snapshots completed turns and live translation continues whil
 test('Clear cancels an export and removes its conversation snapshot from the screen',async()=>{
   let signal;
   const {run,document}=app({createConversationMp3:(_,options)=>{signal=options.signal;return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true}))}});
+  await document.getElementById('micSourceBtn').onclick();
   run("queueFinalTranslation('Bonjour')");await tick();
   const exporting=document.getElementById('downloadMp3').onclick();
   document.getElementById('clear').onclick();await exporting;
@@ -491,12 +494,13 @@ test('two people keep fixed languages, finish recognition, and hear each complet
   assert.equal(doc.getElementById('outputLang').value, 'en-US');
 });
 
-test('conversation handoff labels teacher and mother and requires an explicit Take turn after playback', async () => {
+test('conversation handoff uses participant names and requires an explicit Take turn after playback', async () => {
   let finishPlayback;
   const {run, document: doc, context} = app({requestTranslation: async job => ({translation: job.targetLanguage === 'ar-AE' ? 'ترجمة المعلم' : 'Translation of mother'})});
   context.voice=[];
   context.playback=new Promise(resolve=>{finishPlayback=resolve});
   run(`startListening=async()=>{}; speakText=(text,options)=>{voice.push([text,options.lang]);options.feedback.onPlaying();liveVoiceQueue=playback;return true};document.getElementById('conversationAutoplay').checked=true`);
+  doc.getElementById('personOneName').value='Teacher';doc.getElementById('personTwoName').value='Mother';
   await openTwoPersonMode({document:doc});
   const teacher=doc.getElementById('personOneTurn'), mother=doc.getElementById('personTwoTurn');
   assert.match(teacher.textContent,/Teacher.*English/);
@@ -775,7 +779,7 @@ test('ended conversations offer a UTF-8 bullet summary download and clear it whe
   assert.equal(link.getAttribute('href'), 'blob:summary');
   assert.deepEqual(doc.getElementById('conversationSummaryPoints').children.map(item => item.textContent), points);
   assert.equal(exported.type, 'text/plain;charset=utf-8');
-  assert.equal(await exported.text(), '• Meet Friday at 10:30.\n• أحضر دفترًا وقلمًا.\n');
+  assert.equal(await exported.text(), 'Person 1 / Person 2\n\n• Meet Friday at 10:30.\n• أحضر دفترًا وقلمًا.\n');
   doc.getElementById('newConversation').onclick();
   doc.getElementById('startOverConversation').onclick();
   assert.equal(link.hidden, true);
