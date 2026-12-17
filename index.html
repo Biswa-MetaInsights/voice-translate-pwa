@@ -71,8 +71,8 @@
     .sourceHint{max-width:440px;margin:9px auto 0;color:var(--muted);font-size:.72rem;line-height:1.4;text-align:center}
     [hidden]{display:none!important}
     .conversationGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-    .conversationGrid label{display:grid;gap:6px;min-width:0;font-weight:750}
-    .conversationGrid select,.turnButton{width:100%;min-height:48px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);font:inherit}
+    .participantSetup{display:grid;gap:10px;min-width:0}.participantSetup input{box-sizing:border-box;min-width:0}.turnButton{overflow-wrap:anywhere}.conversationGrid label{display:grid;gap:6px;min-width:0;font-weight:750}
+    .conversationGrid input[type="text"],.conversationGrid select,.turnButton{width:100%;min-height:48px;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--text);font:inherit}
     .turnButton{min-height:64px;font-weight:800;overflow-wrap:anywhere}
     .turnButton[data-next="true"]:enabled{border-color:var(--accent);background:var(--surface2)}
     .turnButton[aria-pressed="true"]{background:var(--accent);color:var(--accentText)}
@@ -161,6 +161,30 @@
     .starBtn{width:44px;height:44px;border:0;border-radius:13px;background:var(--surface2);color:var(--muted);font-size:20px}.starBtn.active{color:#e0a400}
     .themeGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.themeChoice{min-height:76px;border:1px solid var(--line);border-radius:18px;background:var(--surface);color:var(--text);padding:12px;text-align:left;font-weight:900}.themeChoice small{display:block;color:var(--muted);font-weight:600;margin-top:4px}.themeChoice.active{outline:3px solid var(--accent)}
     @media(max-width:520px){.app{padding-left:12px;padding-right:12px}.card{padding:14px}.languageRow{grid-template-columns:1fr 52px 1fr;gap:7px}.langBtn{min-height:78px;padding:10px}.swap{width:52px;height:58px}.mic{width:140px;height:140px}.actions{grid-template-columns:1fr 1fr}.actions .btn:last-child{grid-column:auto}.themeGrid{grid-template-columns:1fr}.installSteps{grid-template-columns:1fr}}
+    /* Conversation-first visual refinement; preserves existing theme tokens. */
+    .sourceMode{max-width:none;gap:4px;padding:5px;background:var(--surface2);border:1px solid var(--line);border-radius:16px;margin-bottom:20px}
+    .sourceBtn{font-weight:650;font-size:clamp(.72rem,3vw,.9rem);border:1px solid transparent;background:transparent;border-radius:11px;transition:background .18s,border-color .18s}
+    .sourceBtn[aria-pressed="true"]{background:var(--accent);color:var(--accentText);box-shadow:none}
+    #twoPersonConversation{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;text-align:left;line-height:1.55}
+    .conversationIntro{padding:10px 0 16px;text-align:center}
+    .conversationIntro h2{font-size:clamp(1.35rem,5vw,1.9rem);font-weight:700;letter-spacing:-.035em;margin:0}
+    .conversationIntro p{font-size:.9rem;color:var(--muted);margin:5px 0 0}
+    #conversationSetup,#conversationControls,#conversationSummary{border-top:0;padding-top:8px}
+    .participantSetup{padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:18px;gap:14px}
+    .participantNumber{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--surface2);color:var(--accent);font-size:.8rem;font-weight:700}
+    .conversationGrid label{font-size:.82rem;font-weight:600;line-height:1.4}
+    .conversationGrid input[type="text"],.conversationGrid select{font-size:16px;font-weight:400;background:var(--surface2);padding:10px;min-width:0}
+    #beginConversation{width:100%;font-weight:650;letter-spacing:.01em}
+    #conversationStatusSlot .status{text-align:center;font-size:.88rem;font-weight:500;min-height:24px}
+    .turnButton{min-height:84px;font-weight:650;line-height:1.45;transition:background .18s,border-color .18s,transform .18s}
+    .turnButton:enabled:active{transform:scale(.98)}
+    .turnButton[aria-pressed="true"]{box-shadow:0 0 0 3px var(--line)}
+    .turn{border-radius:18px;padding:16px}
+    .turn h3{font-weight:600;letter-spacing:.01em}
+    .turnTranslation{font-weight:600;font-size:1.05rem;line-height:1.6}
+    #twoPersonConversation :focus-visible,.sourceBtn:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+    @media(max-width:420px){.participantSetup{padding:10px;gap:10px}.conversationGrid{gap:8px}.conversationGrid input[type="text"],.conversationGrid select{padding:8px}.sourceMode{margin-bottom:14px}}
+    @media(prefers-reduced-motion:reduce){.sourceBtn,.turnButton{transition:none}}
   </style>
 </head>
 <body>
@@ -172,9 +196,9 @@
 
     <section class="card">
       <div class="sourceMode" role="group" aria-label="Translation mode">
-        <button class="sourceBtn" id="micSourceBtn" type="button" aria-pressed="true">Microphone</button>
-        <button class="sourceBtn" id="meetingSourceBtn" type="button" aria-pressed="false">Meeting audio</button>
-        <button class="sourceBtn" id="conversationSourceBtn" type="button" aria-pressed="false">Conversation</button>
+        <button class="sourceBtn" id="conversationSourceBtn" type="button" aria-pressed="true">Conversation</button>
+        <button class="sourceBtn" id="micSourceBtn" type="button" aria-pressed="false">Microphone</button>
+        <button class="sourceBtn" id="meetingSourceBtn" type="button" aria-pressed="false">Meeting Audio</button>
       </div>
       <div class="languageRow" id="singleLanguageRow">
         <button class="langBtn" id="inputPicker"><span class="flag" id="inputFlag">🌐</span><span class="langMeta"><span class="langLabel">FROM</span><span class="langName" id="inputName">Auto-detect</span></span></button>
@@ -188,11 +212,11 @@
       <div class="sourceHint" id="sourceHint">Microphone mode listens to your voice.</div>
       <div class="importAudio"><a href="/voice-note.html">Import audio</a></div>
       <section id="twoPersonConversation" aria-label="Two-person conversation" hidden>
-        <div id="conversationStatusSlot"></div>
+        <header class="conversationIntro"><h2>Start a conversation</h2><p>Two people. Two languages. One conversation.</p></header><div id="conversationStatusSlot"></div>
         <div class="panel" id="conversationSetup">
           <div class="conversationGrid">
-            <label>Person 1 language <select id="personOneLanguage"></select></label>
-            <label>Person 2 language <select id="personTwoLanguage"></select></label>
+            <div class="participantSetup"><span class="participantNumber" aria-hidden="true">01</span><label>Person 1 name (optional)<input id="personOneName" type="text" maxlength="60" autocomplete="off" placeholder="Your name"></label><label>Language <select id="personOneLanguage"></select></label></div>
+            <div class="participantSetup"><span class="participantNumber" aria-hidden="true">02</span><label>Person 2 name (optional)<input id="personTwoName" type="text" maxlength="60" autocomplete="off" placeholder="Other person"></label><label>Language <select id="personTwoLanguage"></select></label></div>
           </div>
           <div class="conversationOptions"><button class="btn primary" id="beginConversation" type="button">Start conversation</button></div>
         </div>

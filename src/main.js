@@ -112,6 +112,12 @@ const sourceHint=document.getElementById('sourceHint');
 
 let isListening=false, committedTranscript='', interimTranscript='';
 let microphoneBuffer=null, mediaStream=null, audioContext=null, sourceNode=null, processorNode=null, muteNode=null;
+let micTiming=null;
+function markMicTiming(stage){
+  if(!micTiming||micTiming[stage]!==undefined)return;
+  micTiming[stage]=Math.round(performance.now()-micTiming.started);
+  console.info('[vt-mic-latency]',stage,micTiming[stage]);
+}
 let translateTimer=null, translateController=null, translateSequence=0, lastRequestedText='', transcriptionSession=0;
 let pickerTarget='input';
 let wantsListening=false, reconnectAttempts=0, reconnectTimer=null, sessionLimitTimer=null;
@@ -124,7 +130,7 @@ let conversationTurns=[],mp3Controller=null,mp3Url=null;
 const downloadMp3Btn=document.getElementById('downloadMp3');
 let liveVoicePauseTimer=null;
 let lastLiveVoiceSource='';
-let audioSourceMode='mic';
+let audioSourceMode='conversation';
 let speechController=null,healthTimer=null,healthStartedAt=0,lastAudioAt=0,lastVoiceAt=0,lastTranscriptAt=0,voiceMs=0;
 let speechRecoveryRunning=false;
 let preferWhisper=false;
@@ -263,7 +269,7 @@ let favorites=store.get('vt-favorites',['en-US','fr-FR']);
 let recents=store.get('vt-recents',['en-US','fr-FR']);
 let counts=store.get('vt-counts',{});
 liveVoiceEnabled=store.get('vt-live-voice',false);
-audioSourceMode=store.get('vt-audio-source','mic');
+audioSourceMode='conversation';
 
 function language(code){return code==='auto'?AUTO_LANGUAGE:LANGUAGES.find(l=>l.code===code)||LANGUAGES[0]}
 function showDetectedLanguage(code,provisional=false){
@@ -567,9 +573,10 @@ const finalTranslations=new OrderedTranslationQueue({
     const result=await requestTranslation(job,{signal,onProgress});
     return {...result,endToEndMs:Math.round(performance.now()-job.capturedAt),requestMs:Math.round(performance.now()-started)};
   },
-  onProgress:text=>{translatedInterim=normalizeSpaces(text);showTranslatedText()},
+  onProgress:text=>{if(text)markMicTiming('firstTranslatedText');translatedInterim=normalizeSpaces(text);showTranslatedText()},
   onPending:count=>{
     pendingTranslations=count;
+    if(!count&&interimTranscript)queueMicrotask(()=>scheduleTranslation(interimTranscript));
     const el=document.getElementById('queueState');
     if(el)el.textContent=count>2?'Catching up · '+count+' phrases':count?'Translating…':'';
   },
@@ -583,11 +590,12 @@ const finalTranslations=new OrderedTranslationQueue({
       translationState.textContent='Some speech needs retrying';
       document.getElementById('retryTranslation').hidden=false;
     }else{
+      if(result.translation)markMicTiming('firstTranslatedText');
       translatedCommitted=normalizeSpaces(translatedCommitted+' '+result.translation);
       if(job.sourceLanguage==='auto'&&job.sourceLanguageVersion===sourceLanguageVersion&&result.detectedLanguage){
         showDetectedLanguage(result.detectedLanguage);
       }
-      translationState.textContent=(result.needsReview?'Check unclear phrase · ':'Live · ')+result.endToEndMs+'ms';
+      translationState.textContent=(result.needsReview?'Check unclear phrase · ':'Live · ')+result.endToEndMs+'ms after transcript';
       if(liveVoiceEnabled&&job.voiceGeneration===liveVoiceGeneration)speakText(result.translation);
     }
     showTranslatedText();
@@ -611,32 +619,32 @@ function resetTranslationPipeline(retranslateHistory=false){
 function scheduleTranslation(text){
   if(conversation.sourceLanguage)return;
   previewText=normalizeSpaces(text||'');
-  if(!previewText||pendingTranslations||previewText===lastInterimText||translateTimer!==null)return;
+  if(!previewText||pendingTranslations||previewText===lastInterimText||translateTimer!==null||translateController)return;
   // Keep the first timer while words arrive and translate the newest snapshot.
-  const untilReady=Math.max(0,1500-(Date.now()-lastPreviewAt));
+  const untilReady=Math.max(0,650-(Date.now()-lastPreviewAt));
   translateTimer=setTimeout(()=>{
     translateTimer=null;
     translateText(previewText);
-  },Math.max(180,untilReady));
+  },Math.max(100,untilReady));
 }
 async function translateText(text){
-  if(!text||text===lastInterimText||pendingTranslations)return;
+  if(!text||text===lastInterimText||pendingTranslations||translateController)return;
   const epoch=translationEpoch,seq=++translateSequence;
   const detectionVersion=sourceLanguageVersion;
-  if(translateController)translateController.abort();
   const controller=new AbortController();translateController=controller;
   lastInterimText=text;lastPreviewAt=Date.now();
   try{
     const data=await requestTranslation({text:text.slice(-2400),sourceLanguage:input.value,targetLanguage:output.value,quality:'fast',context:recentSourcePhrases},
       {signal:controller.signal,onProgress:translation=>{
-        if(epoch===translationEpoch&&seq===translateSequence&&!pendingTranslations){translatedInterim=translation;showTranslatedText()}
+        if(epoch===translationEpoch&&seq===translateSequence&&!pendingTranslations){if(translation)markMicTiming('firstTranslatedText');translatedInterim=translation;showTranslatedText()}
       }});
     if(epoch!==translationEpoch||seq!==translateSequence||pendingTranslations)return;
     if(input.value==='auto'&&detectionVersion===sourceLanguageVersion&&data.detectedLanguage){
       showDetectedLanguage(data.detectedLanguage);
     }
-    translatedInterim=normalizeSpaces(data.translation||'');showTranslatedText();translationState.textContent='Preview';
+    translatedInterim=normalizeSpaces(data.translation||'');if(translatedInterim)markMicTiming('firstTranslatedText');showTranslatedText();translationState.textContent='Preview';
   }catch(error){if(error.name!=='AbortError'&&epoch===translationEpoch&&seq===translateSequence)lastInterimText=''}
+  finally{if(translateController===controller){translateController=null;if(epoch===translationEpoch&&previewText!==text)scheduleTranslation(previewText)}}
 }
 function queueFinalTranslation(phrase,{speak=true}={}){
   const text=normalizeSpaces(phrase||'');if(!text)return;
@@ -744,12 +752,12 @@ async function createMicrophonePcmStream(sessionId,onFirstFrame){
   microphoneBuffer=buffer;
   const receive=samples=>{
     if(!wantsListening||microphoneBuffer!==buffer||conversation.isFinishing)return;
-    lastAudioAt=Date.now();
+    lastAudioAt=Date.now();markMicTiming('firstAudioFrame');
     let energy=0;
     for(const sample of samples)energy+=sample*sample;
     if(lastAudioAt-lastVoiceAt>1200)voiceMs=0;
     if(Math.sqrt(energy/samples.length)>0.015){
-      lastVoiceAt=lastAudioAt;
+      lastVoiceAt=lastAudioAt;markMicTiming('firstVoiceEnergy');
       voiceMs+=samples.length*1000/captureContext.sampleRate;
     }
     buffer.push(floatTo16BitPCM(resampleTo24k(samples,captureContext.sampleRate)));
@@ -898,7 +906,7 @@ function scheduleReconnect(){
   speechState.textContent='Reconnecting…';
   statusEl.textContent='Restoring microphone connection…';
   clearTimeout(reconnectTimer);
-  reconnectTimer=setTimeout(()=>startListening(true),Math.min(600*reconnectAttempts,1800));
+  reconnectTimer=setTimeout(()=>startListening(true),Math.min(300*reconnectAttempts,1200));
 }
 
 async function startListening(isReconnect=false){
@@ -939,7 +947,7 @@ async function startListening(isReconnect=false){
       speechState.textContent='Listening';
     }:undefined);
     setDiagnostic('token','pending');
-    const tokenTimeout=setTimeout(()=>sessionController.abort(),20_000);
+    const tokenTimeout=setTimeout(()=>sessionController.abort(),12_000);
     const compareWithWhisper=new URLSearchParams(window.location?.search).get('speech')==='whisper';
     const tokenUrl='/api/transcription-token'+(preferWhisper||compareWithWhisper?'?model=whisper':'');
     const tokenTask=fetch(tokenUrl,{method:'POST',signal:sessionController.signal})
@@ -947,14 +955,14 @@ async function startListening(isReconnect=false){
       .catch(error=>({error})).finally(()=>clearTimeout(tokenTimeout));
     const capture=await captureTask;
     if(!wantsListening||sessionId!==transcriptionSession)return;
-    setDiagnostic('microphone','ok');
+    setDiagnostic('microphone','ok');markMicTiming('captureReady');
 
     failureStage='token';
     const {response:tokenResponse,data:tokenData,error:tokenError}=await tokenTask;
     if(!wantsListening||sessionId!==transcriptionSession)return;
     if(tokenError)throw tokenError;
     if(!tokenResponse.ok||!tokenData.token){const detail=tokenData.detail?': '+tokenData.detail:'';throw new Error((tokenData.error||'Speech service unavailable')+detail+' (HTTP '+tokenResponse.status+')');}
-    setDiagnostic('token','ok');
+    setDiagnostic('token','ok');markMicTiming('tokenReady');
     speechModel=tokenData.model===LIVE_TRANSCRIBE_MODEL?LIVE_TRANSCRIBE_MODEL:WHISPER_MODEL;
     const gateway=createGateway({apiKey:tokenData.token});
     failureStage='realtime';
@@ -978,7 +986,7 @@ async function startListening(isReconnect=false){
       if(part.type==='error')throw new Error(part.error?.message||part.message||'Speech connection interrupted');
       if(!['transcript-delta','transcript-partial','transcript-final'].includes(part.type))continue;
       if(!receivedRealtimeEvent){
-        receivedRealtimeEvent=true;
+        receivedRealtimeEvent=true;markMicTiming('firstTranscript');
         reconnectAttempts=0;
         setDiagnostic('realtime','ok');
         if(normalStartup)statusEl.innerHTML='<span class="liveDot"></span>Listening — tap again to stop';
@@ -1065,6 +1073,7 @@ async function startListening(isReconnect=false){
 }
 
 async function stopListening(updateUi=true){
+  micTiming=null;
   wantsListening=false;
   clearTimeout(reconnectTimer);clearTimeout(sessionLimitTimer);
   const stoppedSession=++transcriptionSession;
@@ -1080,6 +1089,7 @@ async function stopListening(updateUi=true){
 }
 
 function beginListening(){
+  micTiming=audioSourceMode==='mic'?{started:performance.now()}:null;
   if(liveVoiceEnabled||conversation.sourceLanguage){primeNaturalVoice();primeSpeechSynthesis()}
   wantsListening=true;
   usingBrowserFallback=false;
