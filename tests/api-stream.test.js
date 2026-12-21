@@ -1,4 +1,5 @@
 import {assertTranslationLanguage} from '../lib/translation-language.js';
+import {prepareSpeechText} from '../lib/speech-output.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -60,13 +61,14 @@ test('inherited object properties cannot be used as language codes',async()=>{
 const speechCode=readFileSync(new URL('../api/speak.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'').replace('export default async function handler','async function handler');
 test('natural voice keeps credentials server-side and returns audio bytes',async()=>{
   let options;
-  const sandbox=vm.createContext({console,Buffer,process:{env:{AI_GATEWAY_API_KEY:'secret-test'}},AbortController,AbortSignal,
+  const sandbox=vm.createContext({console,Buffer,prepareSpeechText,process:{env:{AI_GATEWAY_API_KEY:'secret-test'}},AbortController,AbortSignal,
     createGateway:({apiKey})=>{assert.equal(apiKey,'secret-test');return {speech:model=>model}},
     generateSpeech:async args=>{options=args;return {audio:{uint8Array:new Uint8Array([1,2,3])}}}});
   vm.runInContext(speechCode,sandbox);
   const res={headers:{},on(){},setHeader(k,v){this.headers[k]=v},status(code){this.code=code;return this},send(body){this.body=body},json(body){this.body=body}};
   await sandbox.handler({method:'POST',headers:{},body:{text:'Bonjour'}},res);
-  assert.equal(options.model,'openai/tts-1');assert.equal(options.text,'Bonjour');
+  assert.equal(options.model,'spacexai/grok-tts');assert.equal(options.text,'Bonjour');
+  assert.equal(options.voice,'ara');assert.equal(options.language,'auto');assert.equal(options.outputFormat,'mp3');
   assert.equal(res.headers['Content-Type'],'audio/mpeg');assert.deepEqual([...res.body],[1,2,3]);
 });
 
