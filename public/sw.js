@@ -1,5 +1,5 @@
 importScripts("/voice-note-share.js");
-const CACHE = "voice-translate-v26-voice-note";
+const CACHE = "voice-translate-v27-seo";
 const ASSETS = ["/", "/index.html", "/install.html", "/privacy.html", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png", "/icon-maskable.svg", "/voice-note.html", "/voice-note-share.js"];
 
 self.addEventListener("install", (event) => {

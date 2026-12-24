@@ -11,6 +11,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   const summaryStatus = document.getElementById('conversationSummaryStatus');
   const summaryPoints = document.getElementById('conversationSummaryPoints');
   const retrySummary = document.getElementById('retryConversationSummary');
+  const downloadSummary = document.getElementById('downloadConversationSummary');
   const speakerGrid = document.getElementById('conversationSpeakers');
   const options = document.getElementById('activeConversationOptions');
   const restart = document.getElementById('newConversation');
@@ -37,6 +38,8 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     select.onchange = validatePair;
   });
 
+  const nameInputs = ['personOneName', 'personTwoName'].map(id => document.getElementById(id));
+  let participantNames = ['Person 1', 'Person 2'];
   let session = null;
   let active = null;
   let finishing = false;
@@ -73,7 +76,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       button.setAttribute('aria-pressed', String(selected));
       button.dataset.next = String(Boolean(session && !active && !handoff && !playback && person === nextSpeaker));
       const language = session[person];
-      const label = person === 0 ? 'Teacher' : 'Mother';
+      const label = participantNames[person];
       button.setAttribute('aria-label', label + ' · ' + language.name + (selected ? ' · Finish turn' : ' · Take turn'));
       button.textContent = selected ? (finishing ? 'Finishing…' : 'Finish turn')
         : (nextSpeaker === person ? 'Take turn · ' : '') + label + ' · ' + language.name;
@@ -88,7 +91,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     nextSpeaker = next;
     if (ended) status.textContent = message ? 'Conversation ended. ' + message : 'Conversation ended.';
     else if (session) status.textContent = message || (next == null ? 'Choose who speaks first, then tap Take turn.'
-      : (next === 0 ? 'Teacher' : 'Mother') + ' speaks ' + session[next].name + '. Tap Take turn when ready.');
+      : participantNames[next] + ' speaks ' + session[next].name + '. Tap Take turn when ready.');
     updateControls();
     if (session && next != null && [status, skipAudio, continueTurn].includes(document.activeElement)) speakers[next].focus();
   }
@@ -159,7 +162,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     const item = document.createElement('li');
     item.className = 'turn';
     const heading = document.createElement('h3');
-    heading.textContent = 'Person ' + (person + 1) + ' · ' + source.name + ' → ' + target.name;
+    heading.textContent = participantNames[person] + ' · ' + source.name + ' → ' + target.name;
     item.append(heading);
     const translatedLine = addLine(item, target.code, 'turnTranslation');
     const draftTranslationLine = addLine(item, target.code, 'turnTranslation turnDraft');
@@ -367,6 +370,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
 
   function startConversation() {
     if (session || start.disabled) return;
+    participantNames = nameInputs.map((field, person) => (field?.value || '').trim().replace(/\s+/g, ' ').slice(0, 60) || 'Person ' + (person + 1));
     session = selectors.map(select => languagesByCode.get(select.value));
     ready();
     speakers[0].focus();
@@ -383,6 +387,13 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   autoplay.onchange = () => { if (!autoplay.checked) skipPlayback(); };
   skipAudio.onclick = skipPlayback;
   continueTurn.onclick = handToNext;
+  function clearSummaryDownload() {
+    const url = downloadSummary.getAttribute('href');
+    if (url) URL.revokeObjectURL(url);
+    downloadSummary.removeAttribute('href');
+    downloadSummary.hidden = true;
+  }
+
   async function summarize() {
     if (!ended || summaryRequest) return;
     const transcript = turns.filter(turn => turn.done).map(turn => ({
@@ -391,6 +402,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       text: turn.parts.map(part => part.text).join(' '),
       unclear: Boolean(turn.captureWarning || turn.parts.some(part => part.needsReview))
     }));
+    clearSummaryDownload();
     keyPoints.hidden = false;
     summaryPoints.hidden = true;
     summaryPoints.replaceChildren();
@@ -429,7 +441,13 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       summaryPoints.setAttribute('lang', summaryLanguage);
       summaryPoints.hidden = !points.length;
       summaryStatus.textContent = points.length ? 'Summary ready.' : 'No substantive points came up in this conversation.';
-      if (points.length) summaryStatus.classList.add('srOnly');
+      if (points.length) {
+        const text = points.map(point => '• ' + point.trim().replace(/\s+/g, ' ')).join('\n') + '\n';
+        const file = new Blob([participantNames.join(' / ') + '\n\n', text], { type: 'text/plain;charset=utf-8' });
+        downloadSummary.setAttribute('href', URL.createObjectURL(file));
+        downloadSummary.hidden = false;
+        summaryStatus.classList.add('srOnly');
+      }
     } catch {
       if (summaryRequest !== controller) return;
       summaryStatus.textContent = 'The summary could not be generated.';
@@ -479,12 +497,15 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     ended = false;
     summaryRequest?.abort();
     summaryRequest = null;
+    clearSummaryDownload();
     keyPoints.hidden = true;
     summaryPoints.replaceChildren();
     for (const turn of turns.splice(0)) turn.queue.clear();
     history.replaceChildren();
     latest.replaceChildren();
     resetExport();
+    nameInputs.forEach(field => { if (field) field.value = ''; });
+    participantNames = ['Person 1', 'Person 2'];
     validatePair();
     updateControls();
     selectors[0].focus();

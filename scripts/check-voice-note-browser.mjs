@@ -13,7 +13,54 @@ let uploads=0,translations=0;const errors=[];
 context.on('page',p=>p.on('pageerror',e=>errors.push(e.message)));
 await context.route('**/api/transcribe-audio',async route=>{uploads++;await route.fulfill({json:{text:'الموعد يوم الجمعة الساعة 10:30'}});});
 await context.route('**/api/translate',async route=>{translations++;await route.fulfill({json:{translation:'The appointment is on Friday at 10:30.',targetLanguage:'en-US',needsReview:false}});});
-const page=await context.newPage();await page.goto('http://127.0.0.1:4175/voice-note.html');
+const page=await context.newPage();
+await page.addInitScript(()=>{
+  if (navigator.mediaDevices && !navigator.mediaDevices.getDisplayMedia) {
+    navigator.mediaDevices.getDisplayMedia=()=>Promise.reject(new Error('Capture is outside this test'));
+  }
+});
+const origin='http://127.0.0.1:4175';
+for (const width of [320,375,390,414]) {
+  await page.setViewportSize({width,height:844});
+  await page.goto(origin);
+  const modes=await page.locator('.sourceBtn').evaluateAll(buttons=>buttons.map(button=>{
+    const rect=button.getBoundingClientRect();
+    const text=document.createRange();
+    text.selectNodeContents(button);
+    const label=text.getBoundingClientRect();
+    return {width:rect.width,height:rect.height,top:rect.top,size:getComputedStyle(button).fontSize,lines:text.getClientRects().length,labelFits:label.left>=rect.left&&label.right<=rect.right};
+  }));
+  assert.equal(modes.length,3);
+  assert.ok(modes.every(mode=>Math.abs(mode.width-modes[0].width)<1&&mode.height===modes[0].height&&mode.top===modes[0].top&&mode.size===modes[0].size&&mode.lines===1&&mode.labelFits),JSON.stringify({width,modes}));
+  const importButton=await page.getByRole('link',{name:'Import audio'}).boundingBox();
+  const selector=await page.locator('.sourceMode').boundingBox();
+  assert.ok(importButton.y>=selector.y+selector.height);
+}
+assert.equal(await page.locator('#meetingSourceBtn').innerText(),'Meeting audio');
+const modes=page.getByRole('group',{name:'Translation mode'});
+const menuTop=(await modes.boundingBox()).y;
+const microphone=modes.getByRole('button',{name:'Microphone'});
+const conversation=modes.getByRole('button',{name:'Conversation'});
+const meeting=modes.getByRole('button',{name:'Meeting audio'});
+const style=button=>button.evaluate(element=>{
+  const css=getComputedStyle(element);
+  return [css.appearance,css.backgroundColor,css.borderRadius,css.fontSize,css.borderColor,css.boxShadow];
+});
+const selectedStyle=await style(microphone);
+assert.deepEqual(selectedStyle.slice(0,4),(await style(conversation)).slice(0,4));
+await meeting.click();
+assert.equal(await meeting.getAttribute('aria-pressed'),'true');
+assert.deepEqual(await style(meeting),selectedStyle);
+assert.equal((await modes.boundingBox()).y,menuTop);
+await conversation.click();
+assert.equal(await conversation.getAttribute('aria-pressed'),'true');
+assert.equal(await microphone.getAttribute('aria-pressed'),'false');
+assert.deepEqual(await style(conversation),selectedStyle);
+assert.equal((await modes.boundingBox()).y,menuTop);
+await microphone.click();
+assert.equal(await microphone.getAttribute('aria-pressed'),'true');
+await page.getByRole('link',{name:'Import audio'}).click();
+await page.waitForURL(origin+'/voice-note.html');
 const b=Buffer.alloc(100);b.write('OggS');b.write('OpusHead',28);
 assert.equal(await page.locator('#voiceNoteSource').inputValue(),'ar-SA');assert.equal(await page.locator('#voiceNoteTarget').inputValue(),'en-US');
 await page.locator('#voiceNoteFile').setInputFiles({name:'sample.opus',mimeType:'audio/ogg',buffer:b});
@@ -24,13 +71,42 @@ await page.waitForFunction(()=>document.getElementById('noteTranslation').textCo
 assert.equal(uploads,1);assert.equal(translations,1);
 assert.equal(await page.locator('#noteTranscript').innerText(),'الموعد يوم الجمعة الساعة 10:30');
 assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+const listen=page.getByRole('button',{name:'Listen to translation'});
+assert.ok(await listen.isVisible());
+assert.equal(await page.evaluate(()=>document.activeElement.id),'resultTitle');
+let speechRequests=0;
+await context.route('**/api/speak',async route=>{
+  speechRequests++;
+  assert.equal(route.request().postDataJSON().language,'en-US');
+  const wave=Buffer.alloc(8044);
+  wave.write('RIFF');wave.writeUInt32LE(8036,4);wave.write('WAVEfmt ',8);
+  wave.writeUInt32LE(16,16);wave.writeUInt16LE(1,20);wave.writeUInt16LE(1,22);
+  wave.writeUInt32LE(8000,24);wave.writeUInt32LE(16000,28);wave.writeUInt16LE(2,32);
+  wave.writeUInt16LE(16,34);wave.write('data',36);wave.writeUInt32LE(8000,40);
+  await route.fulfill({contentType:'audio/wav',body:wave});
+});
+await page.evaluate(()=>{
+  const player=document.getElementById('translatedNoteAudio');
+  player.play=()=>{
+    delete player.play;
+    return Promise.reject(new DOMException('User action required','NotAllowedError'));
+  };
+});
+await listen.click();
+await page.getByText('Tap Play to listen.',{exact:true}).waitFor();
+const player=page.locator('#translatedNoteAudio');
+assert.ok(await player.isVisible());
+await player.evaluate(audio=>audio.play());
+await page.waitForFunction(()=>document.getElementById('translatedNoteAudio').ended);
+assert.ok(await player.isVisible());
+assert.match(await player.getAttribute('src'),/^blob:/);
+assert.equal(speechRequests,1);
+
 if (process.env.VOICE_NOTE_SCREENSHOT) await page.screenshot({path:process.env.VOICE_NOTE_SCREENSHOT,fullPage:true});
 await page.locator('#voiceNoteTarget').selectOption('fr-FR');assert.equal(await page.locator('#noteResults').isHidden(),true);
+assert.equal(await player.getAttribute('src'),null);
 await page.locator('#clearNote').click();assert.equal(await page.locator('#voiceNoteConsent').isChecked(),false);
 assert.equal(await page.locator('#originalNoteAudio').getAttribute('src'),null);
-// Existing homepage still exposes all live modes; the note opens independently.
-await page.goto('http://127.0.0.1:4175/');for(const id of ['micSourceBtn','meetingSourceBtn','conversationSourceBtn'])assert.equal(await page.locator('#'+id).count(),1);
-assert.equal(await page.getByRole('link',{name:/Translate a WhatsApp voice note/}).getAttribute('target'),'_blank');
 await context.close();
 // Exercise the installed worker handoff via an actual multipart navigation, without using WhatsApp or external services.
 const shareContext=await browser.newContext({viewport:{width:390,height:844}});

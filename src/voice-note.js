@@ -3,21 +3,36 @@ import { voiceNoteMime, VOICE_NOTE_LANGUAGES, VOICE_NOTE_MAX_BYTES } from '../li
 import { splitPhrases } from './translation-client.js';
 const el = id => document.getElementById(id);
 const status = text => { el('voiceNoteStatus').textContent = text; };
-let selectedFile = null, originalURL = '', outputURL = '', controller = null, playbackController = null, generation = 0, selectedLanguage = '', translatedText = '';
+const translatedAudio = el('translatedNoteAudio');
+const audioParts = el('noteAudioPart');
+const listenButton = el('playNoteTranslation');
+let audioURLs = [];
+let selectedFile = null, originalURL = '', controller = null, playbackController = null, generation = 0, selectedLanguage = '', translatedText = '';
 for (const [code, name] of Object.entries(VOICE_NOTE_LANGUAGES)) {
   for (const id of ['voiceNoteSource','voiceNoteTarget']) { const o = document.createElement('option'); o.value = code; o.textContent = name; el(id).append(o); }
 }
 const auto = document.createElement('option'); auto.value = 'auto'; auto.textContent = 'Auto-detect'; el('voiceNoteSource').append(auto);
 el('voiceNoteSource').value = 'ar-SA'; el('voiceNoteTarget').value = 'en-US';
-function stopPlayback() {
+function playbackStatus(text) {
+  const message = el('notePlaybackStatus');
+  message.textContent = text;
+  message.hidden = !text;
+}
+function resetPlayback() {
   playbackController?.abort(); playbackController = null;
-  const a = el('translatedNoteAudio'); a.pause(); a.removeAttribute('src'); a.load(); a.hidden = true;
-  if (outputURL) URL.revokeObjectURL(outputURL); outputURL = ''; el('stopNotePlayback').hidden = true;
+  translatedAudio.pause(); translatedAudio.removeAttribute('src'); translatedAudio.load(); translatedAudio.hidden = true;
+  for (const url of audioURLs) URL.revokeObjectURL(url);
+  audioURLs = [];
+  audioParts.replaceChildren();
+  el('noteAudioParts').hidden = true;
+  listenButton.hidden = true;
+  listenButton.disabled = false;
+  playbackStatus('');
 }
 function invalidate() {
-  generation++; controller?.abort(); controller = null; stopPlayback();
+  generation++; controller?.abort(); controller = null; resetPlayback();
   translatedText = ''; el('noteTranscript').textContent = ''; el('noteTranslation').textContent = ''; el('noteResults').hidden = true;
-  el('copyNoteTranslation').disabled = el('playNoteTranslation').disabled = true;
+  el('copyNoteTranslation').disabled = true;
   el('cancelNote').hidden = true; refresh();
 }
 function refresh() {
@@ -64,7 +79,9 @@ el('translateNote').addEventListener('click', async () => {
     translatedText = result.translation; selectedLanguage = targetLanguage;
     el('noteResults').hidden = false; el('noteTranslation').textContent = translatedText;
     el('translationHeading').textContent = `Translation · ${VOICE_NOTE_LANGUAGES[targetLanguage]}`;
-    el('copyNoteTranslation').disabled = el('playNoteTranslation').disabled = false;
+    el('copyNoteTranslation').disabled = false;
+    listenButton.hidden = false;
+    el('resultTitle').focus();
     status('Translation ready. Review the important details against the original voice note.');
   } catch (error) {
     if (version === generation) status(error.name === 'AbortError' ? 'Processing cancelled. You can try again.' : error.message);
@@ -74,30 +91,66 @@ el('copyNoteTranslation').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(translatedText); status('Translation copied.'); }
   catch { status('Copy is unavailable here. Select and copy the translation text.'); }
 });
-el('stopNotePlayback').addEventListener('click', stopPlayback);
-el('playNoteTranslation').addEventListener('click', async () => {
-  if (!translatedText) return;
-  stopPlayback(); const version = generation; const playback = new AbortController(); playbackController = playback;
-  el('stopNotePlayback').hidden = false;
+async function playPart(index) {
+  audioParts.value = String(index);
+  translatedAudio.src = audioURLs[index];
+  try {
+    await translatedAudio.play();
+  } catch (error) {
+    // Safari can require a fresh tap after preparing the audio or changing parts.
+    if (!translatedAudio.hidden && error.name === 'NotAllowedError') playbackStatus('Tap Play to listen.');
+  }
+}
+translatedAudio.addEventListener('play', () => playbackStatus(''));
+translatedAudio.addEventListener('error', () => {
+  if (!translatedAudio.hidden) playbackStatus('This audio could not be played. You can still read the translation.');
+});
+translatedAudio.addEventListener('ended', () => {
+  const next = Number(audioParts.value) + 1;
+  if (next < audioURLs.length) void playPart(next);
+  else if (audioURLs.length > 1) {
+    audioParts.value = '0';
+    translatedAudio.src = audioURLs[0];
+  }
+});
+audioParts.addEventListener('change', () => { void playPart(Number(audioParts.value)); });
+listenButton.addEventListener('click', async () => {
+  if (!translatedText || playbackController || audioURLs.length) return;
+  const playback = new AbortController();
+  playbackController = playback;
+  listenButton.disabled = true;
+  playbackStatus('Preparing translated audio…');
+  const clips = [];
   try {
     for (const text of splitPhrases(translatedText, 2400)) {
-      const timeout = AbortSignal.timeout(15_000);
-      const r = await fetch('/api/speak', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, language: selectedLanguage }), signal: AbortSignal.any([playback.signal, timeout]) });
-      if (!r.ok || !r.headers.get('content-type')?.startsWith('audio/')) throw new Error('Playback is unavailable. You can still read or copy the translation.');
-      const blob = await r.blob(); playback.signal.throwIfAborted();
-      if (version !== generation) return;
-      if (outputURL) URL.revokeObjectURL(outputURL); outputURL = URL.createObjectURL(blob);
-      const audio = el('translatedNoteAudio'); audio.src = outputURL; audio.hidden = false;
-      await new Promise((resolve, reject) => {
-        const cleanup = () => { audio.onended = audio.onerror = null; playback.signal.removeEventListener('abort', cancelled); };
-        const cancelled = () => { cleanup(); reject(new DOMException('Cancelled', 'AbortError')); };
-        audio.onended = () => { cleanup(); resolve(); }; audio.onerror = () => { cleanup(); reject(new Error('Could not play this audio.')); };
-        playback.signal.addEventListener('abort', cancelled, { once: true });
-        audio.play().catch(error => { cleanup(); reject(error); });
+      const response = await fetch('/api/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, language: selectedLanguage }),
+        signal: AbortSignal.any([playback.signal, AbortSignal.timeout(15_000)]),
       });
+      if (!response.ok || !response.headers.get('content-type')?.startsWith('audio/')) throw new Error('Audio unavailable');
+      const clip = await response.blob();
+      playback.signal.throwIfAborted();
+      clips.push(clip);
     }
-  } catch (error) { if (version === generation && !playback.signal.aborted) status(error.message || 'Playback is unavailable.'); }
-  finally { if (playbackController === playback) stopPlayback(); }
+    audioURLs = clips.map(clip => URL.createObjectURL(clip));
+    for (let index = 0; index < audioURLs.length; index++) {
+      audioParts.add(new Option(`Part ${index + 1} of ${audioURLs.length}`, String(index)));
+    }
+    el('noteAudioParts').hidden = audioURLs.length < 2;
+    translatedAudio.hidden = false;
+    listenButton.hidden = true;
+    playbackStatus('');
+    void playPart(0);
+  } catch {
+    if (!playback.signal.aborted) playbackStatus('Translated audio is unavailable. Tap Listen to try again.');
+  } finally {
+    if (playbackController === playback) {
+      playbackController = null;
+      listenButton.disabled = false;
+    }
+  }
 });
 window.addEventListener('pagehide', clearNote);
 async function receiveShare() {

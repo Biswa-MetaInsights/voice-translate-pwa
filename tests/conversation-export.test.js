@@ -44,6 +44,40 @@ test('empty conversations never request audio',async()=>{
   const {state,options}=harness();await assert.rejects(()=>createConversationMp3([],options),/no completed conversation/);
   assert.equal(state.requests.length,0);
 });
+test('Arabic and English export preserves every source and translation across chunk boundaries',async()=>{
+  const bilingual=[
+    {source:'لا تلغوا الموعد. الرسوم مئة وخمسون درهمًا، وليست خمسين. '.repeat(55),translation:'Do not cancel the appointment. The fee is 150 dirhams, not 50. '.repeat(55)},
+    {source:'Move the session to Thursday at 10:30, not Friday. '.repeat(40),translation:'انقلوا الجلسة إلى الخميس الساعة العاشرة والنصف، وليس الجمعة. '.repeat(40)}
+  ];
+  for(const mode of ['both','translation']){
+    const {state,options}=harness();await createConversationMp3(bilingual,{...options,mode});
+    assert.ok(state.requests.length>1);assert.ok(state.requests.every(r=>r.body.text.length<=2400));
+    assert.equal(state.requests.map(r=>r.body.text).join(' ').replace(/\s+/gu,' ').trim(),conversationText(bilingual,mode).replace(/\s+/gu,' ').trim());
+    assert.equal(state.encoded,state.requests.length);assert.equal(state.closed,true);assert.equal(state.terminated,true);
+  }
+});
+test('a later speech failure rejects the entire MP3 instead of returning partial success',async()=>{
+  const {state,options}=harness();let count=0;
+  await assert.rejects(()=>createConversationMp3([{source:'لا تلغوا الموعد. '.repeat(700),translation:'Do not cancel. '.repeat(700)}],{
+    ...options,fetchImpl:async(...args)=>++count===2?new Response('{}',{status:502}):options.fetchImpl(...args)
+  }),/Could not generate/);
+  assert.equal(count,2);assert.equal(state.encoded,1);assert.equal(state.closed,true);assert.equal(state.terminated,true);
+});
+test('cancellation remains effective while speech response bytes are downloading',async()=>{
+  const {state,options}=harness(),controller=new AbortController();let started;
+  const ready=new Promise(r=>started=r);
+  const task=createConversationMp3(turns,{...options,signal:controller.signal,fetchImpl:async(_,opts)=>({
+    ok:true,headers:new Headers({'content-type':'audio/mpeg'}),arrayBuffer:()=>{started();return new Promise((_,reject)=>opts.signal.addEventListener('abort',()=>reject(opts.signal.reason),{once:true}))}
+  })});
+  const rejected=assert.rejects(task,{name:'AbortError'});await ready;controller.abort();await rejected;
+  assert.equal(state.encoded,0);assert.equal(state.closed,true);assert.equal(state.terminated,true);
+});
+test('a decode failure cannot produce a downloadable MP3 and releases resources',async()=>{
+  const {state,options}=harness();
+  options.audioContextFactory=()=>({sampleRate:24000,decodeAudioData:async()=>{throw new Error('Malformed audio')},close:async()=>{state.closed=true}});
+  await assert.rejects(()=>createConversationMp3(turns,options),/Malformed audio/);
+  assert.equal(state.encoded,0);assert.equal(state.closed,true);assert.equal(state.terminated,true);
+});
 test('voice service errors are surfaced and never downloaded as an MP3',async()=>{
   const {state,options}=harness();
   await assert.rejects(()=>createConversationMp3(turns,{...options,fetchImpl:async()=>new Response('{}',{status:429})}),/busy/);
