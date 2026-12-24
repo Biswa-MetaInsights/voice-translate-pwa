@@ -2,6 +2,11 @@ name: VoiceTranslator Android phone test
 on:
   push:
     branches: [test/android-live-apk]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android-phone-test/**'
+      - '.github/workflows/android-phone-test.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,7 +20,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
+        with:
+          cmdline-tools-version: '15859902'
+          accept-android-sdk-licenses: 'true'
+          log-accepted-android-sdk-licenses: 'false'
       - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
       - run: bash android-phone-test/build.sh
       - uses: actions/upload-artifact@v4
