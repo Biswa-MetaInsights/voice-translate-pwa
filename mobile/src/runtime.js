@@ -60,6 +60,28 @@ export async function receivePendingAudio(ready = false) {
   if (!receiver) return;
   return ready === true ? receiver.activate() : receiver.notify();
 }
+function showMobileNetworkFailure({ status }) {
+  let banner = document.getElementById('mobile-network-error');
+  if (!banner) {
+    banner = document.createElement('aside');
+    banner.id = 'mobile-network-error';
+    banner.setAttribute('role', 'alert');
+    banner.style.cssText = 'margin:12px auto;padding:12px;max-width:560px;border:1px solid #b45309;border-radius:12px;background:#fff7ed;color:#78350f;display:flex;gap:12px;align-items:center;';
+    const message = document.createElement('span');
+    message.style.flex = '1';
+    const close = document.createElement('button');
+    close.type = 'button'; close.textContent = 'Dismiss';
+    close.addEventListener('click', () => banner.remove());
+    banner.append(message, close);
+    document.body.prepend(banner);
+  }
+  banner.firstElementChild.textContent = status === 503
+    ? 'The mobile service is temporarily unavailable (503). Please try again later.'
+    : status === 429 ? 'The mobile service is busy (429). Please wait before retrying.'
+    : status === 401 || status === 403 ? 'Mobile service access was denied. Contact support.'
+    : status === 0 ? 'Could not connect to the mobile service. Check your internet connection and try again.'
+    : 'A mobile service request failed (' + status + '). Please try again.';
+}
 export async function initializeMobile() {
   // A restored page has already disposed its native listeners and sensitive
   // session state. Recreate it rather than leave stale controls after Back.
@@ -67,7 +89,7 @@ export async function initializeMobile() {
   const response = await originalFetch('/mobile-config.json', { cache: 'no-store' });
   if (!response.ok) throw new Error('This mobile build is missing its backend configuration.');
   const { backend } = await response.json();
-  window.fetch = createMobileFetch({ backend, localOrigin: location.protocol + '//' + location.host, fetchImpl: originalFetch });
+  window.fetch = createMobileFetch({ backend, localOrigin: location.protocol + '//' + location.host, fetchImpl: originalFetch, onFailure: showMobileNetworkFailure });
   // Mobile-specific controls only; the PWA source and behavior are not modified.
   document.querySelectorAll('a[href="/voice-note.html"]').forEach(a => a.removeAttribute('target'));
   document.querySelectorAll('.installLink, .installSteps, .installMore, .feedbackForm').forEach(e => e.hidden = true);
