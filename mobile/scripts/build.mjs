@@ -1,4 +1,4 @@
-import { build } from 'vite';
+import { build, normalizePath } from 'vite';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { mkdir, writeFile, rm } from 'node:fs/promises';
@@ -17,8 +17,8 @@ await build({ root, configFile: false, publicDir: resolve(root, 'public'),
         .replace(/<link rel="manifest"[^>]*>/g, '');
     } },
     transform(code, id) {
-      if (id === resolve(root, 'src/main.js')) return code.replace("if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js'));", '');
-      if (id === resolve(root, 'src/voice-note.js')) return code.replace(/if \('serviceWorker' in navigator\) \{\s*navigator\.serviceWorker\.register\('[^']+'\)[\s\S]*?\n\}/, '');
+      if (normalizePath(id) === normalizePath(resolve(root, 'src/main.js'))) return code.replace("if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js'));", '');
+      if (normalizePath(id) === normalizePath(resolve(root, 'src/voice-note.js'))) return code.replace(/if \('serviceWorker' in navigator\) \{\s*navigator\.serviceWorker\.register\('[^']+'\)[\s\S]*?\n\}/, '');
     },
   }],
 });
