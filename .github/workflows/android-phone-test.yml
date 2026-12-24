@@ -1,0 +1,29 @@
+name: VoiceTranslator Android phone test
+on:
+  push:
+    branches: [test/android-live-apk]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - run: bash android-phone-test/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceTranslator-phone-test
+          path: |
+            android-phone-test/build/VoiceTranslator-phone-test.apk
+            android-phone-test/build/SHA256SUMS.txt
+            android-phone-test/build/apk-metadata.txt
+          if-no-files-found: error
+          retention-days: 90
