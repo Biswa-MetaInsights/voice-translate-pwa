@@ -166,7 +166,7 @@ export default async function handler(req, res) {
     const token = process.env.AI_GATEWAY_API_KEY
       || process.env.VERCEL_OIDC_TOKEN
       || await getVercelOidcToken({
-        project: 'prj_RCmmAHDK2I3nIzx2ah6QzHpYQkOT',
+        project: 'prj_CScpWXJyL7WQB6QmmOpMNxoDyBNS',
         team: 'team_jCrTWcpxHy5Bdmnr30kl9Bp4',
       });
     timing.authMs=Date.now()-authStarted;

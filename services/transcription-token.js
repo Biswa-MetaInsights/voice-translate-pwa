@@ -41,7 +41,7 @@ async function resolveGatewayCredential() {
   }
 
   const oidcToken = await getVercelOidcToken({
-    project: 'prj_RCmmAHDK2I3nIzx2ah6QzHpYQkOT',
+    project: 'prj_CScpWXJyL7WQB6QmmOpMNxoDyBNS',
     team: 'team_jCrTWcpxHy5Bdmnr30kl9Bp4',
   });
 

@@ -53,7 +53,7 @@ export default async function handler(req, res) {
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18_000)]);
   try {
     const apiKey = process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN || await getVercelOidcToken({
-      project: 'prj_RCmmAHDK2I3nIzx2ah6QzHpYQkOT', team: 'team_jCrTWcpxHy5Bdmnr30kl9Bp4'
+      project: 'prj_CScpWXJyL7WQB6QmmOpMNxoDyBNS', team: 'team_jCrTWcpxHy5Bdmnr30kl9Bp4'
     });
     if (!apiKey) return res.status(503).json({ error: 'The summary service is temporarily unavailable.' });
     const gateway = createGateway({ apiKey });

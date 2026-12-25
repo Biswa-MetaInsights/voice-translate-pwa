@@ -20,7 +20,7 @@ export default async function handler(req,res){
   res.on?.('close',()=>{if(!res.writableEnded)controller.abort()});
   try{
     const apiKey=process.env.AI_GATEWAY_API_KEY||process.env.VERCEL_OIDC_TOKEN||await getVercelOidcToken({
-      project:'prj_RCmmAHDK2I3nIzx2ah6QzHpYQkOT',team:'team_jCrTWcpxHy5Bdmnr30kl9Bp4'
+      project:'prj_CScpWXJyL7WQB6QmmOpMNxoDyBNS',team:'team_jCrTWcpxHy5Bdmnr30kl9Bp4'
     });
     if(!apiKey)return res.status(503).json({error:'Natural voice is temporarily unavailable'});
     const gateway=createGateway({apiKey});
