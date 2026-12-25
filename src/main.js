@@ -6,6 +6,7 @@ import { createLiveText } from './live-text.js';
 import { shouldRecover } from './audio-health.js';
 import { createPcmBuffer } from './pcm-buffer.js';
 import { createPcmResampler, createTranscriptLedger } from './listening-integrity.js';
+import { mobileSpeechPreparation } from './speech-token-preparation.js';
 import { LIVE_TRANSCRIBE_MODEL, WHISPER_MODEL, speechProviderOptions } from '../lib/speech-models.js';
 import { guessSourceLanguage } from './source-language.js';
 import { setupTwoPersonConversation } from './two-person-conversation.js';
@@ -118,6 +119,7 @@ function markMicTiming(stage){
   if(!micTiming||micTiming[stage]!==undefined)return;
   micTiming[stage]=Math.round(performance.now()-micTiming.started);
   console.info('[vt-mic-latency]',stage,micTiming[stage]);
+  if(stage==='firstTranscript'&&micTiming.firstVoiceEnergy!==undefined)console.info('[vt-mic-latency] voiceToFirstText',Math.max(0,micTiming.firstTranscript-micTiming.firstVoiceEnergy));
 }
 let translateTimer=null, translateController=null, translateSequence=0, lastRequestedText='', transcriptionSession=0;
 let pickerTarget='input';
@@ -955,9 +957,13 @@ async function startListening(isReconnect=false){
     const tokenTimeout=setTimeout(()=>sessionController.abort(),12_000);
     const compareWithWhisper=new URLSearchParams(window.location?.search).get('speech')==='whisper';
     const tokenUrl='/api/transcription-token'+(preferWhisper||compareWithWhisper?'?model=whisper':'');
-    const tokenTask=fetch(tokenUrl,{method:'POST',signal:sessionController.signal})
+    const requestToken=()=>fetch(tokenUrl,{method:'POST',signal:sessionController.signal})
       .then(async response=>({response,data:await response.json().catch(()=>({}))}))
-      .catch(error=>({error})).finally(()=>clearTimeout(tokenTimeout));
+      .catch(error=>({error}));
+    const prepared=document.body?.dataset?.mobileScreen&&!isReconnect?mobileSpeechPreparation.take(tokenUrl,sessionController.signal):null;
+    const tokenTask=(prepared?prepared.then(result=>result.error&&!sessionController.signal.aborted?requestToken():result):requestToken())
+      .then(result=>{if(sessionId===transcriptionSession&&result.response?.ok&&result.data?.token)markMicTiming('tokenReady');return result;})
+      .finally(()=>clearTimeout(tokenTimeout));
     const capture=await captureTask;
     if(!wantsListening||sessionId!==transcriptionSession)return;
     setDiagnostic('microphone','ok');markMicTiming('captureReady');
@@ -990,7 +996,7 @@ async function startListening(isReconnect=false){
       if(!wantsListening||sessionId!==transcriptionSession)break;
       if(part.type==='error')throw new Error(part.error?.message||part.message||'Speech connection interrupted');
       if(!['transcript-delta','transcript-partial','transcript-final'].includes(part.type))continue;
-      if(!receivedRealtimeEvent){
+      if(!receivedRealtimeEvent&&normalizeSpaces(part.text||part.delta||'')){
         receivedRealtimeEvent=true;markMicTiming('firstTranscript');
         reconnectAttempts=0;
         setDiagnostic('realtime','ok');
@@ -1096,7 +1102,7 @@ async function stopListening(updateUi=true){
 }
 
 function beginListening(){
-  micTiming=audioSourceMode==='mic'?{started:performance.now()}:null;
+  micTiming={started:performance.now()};
   if(liveVoiceEnabled||conversation.sourceLanguage){primeNaturalVoice();primeSpeechSynthesis()}
   wantsListening=true;
   usingBrowserFallback=false;
