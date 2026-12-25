@@ -1,5 +1,4 @@
 import { createGateway } from '@ai-sdk/gateway';
-import { getVercelOidcToken } from '@vercel/oidc';
 import { LIVE_TRANSCRIBE_MODEL, WHISPER_MODEL } from '../lib/speech-models.js';
 
 const WINDOW_MS = 60_000;
@@ -31,27 +30,6 @@ function safeError(error) {
   return { status };
 }
 
-async function resolveGatewayCredential() {
-  if (process.env.AI_GATEWAY_API_KEY) {
-    return { apiKey: process.env.AI_GATEWAY_API_KEY, source: 'api-key' };
-  }
-
-  if (process.env.VERCEL_OIDC_TOKEN) {
-    return { apiKey: process.env.VERCEL_OIDC_TOKEN, source: 'oidc-env' };
-  }
-
-  const oidcToken = await getVercelOidcToken({
-    project: 'prj_CScpWXJyL7WQB6QmmOpMNxoDyBNS',
-    team: 'team_jCrTWcpxHy5Bdmnr30kl9Bp4',
-  });
-
-  if (oidcToken) {
-    return { apiKey: oidcToken, source: 'oidc-runtime' };
-  }
-
-  return { apiKey: '', source: 'none' };
-}
-
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
 
@@ -66,18 +44,10 @@ export default async function handler(req, res) {
   }
 
   try {
-    const credential = await resolveGatewayCredential();
-
-    if (!credential.apiKey) {
-      console.error('No AI Gateway authentication is available to the transcription token route');
-      return res.status(503).json({
-        error: 'Speech token service is not authenticated',
-        detail: 'Vercel did not provide an AI Gateway API key or runtime OIDC token.',
-        code: 'gateway_auth_missing',
-      });
-    }
-
-    const gateway = createGateway({ apiKey: credential.apiKey });
+    // The SDK resolves OIDC from the invocation itself. Passing a JWT as an
+    // explicit apiKey selects a different SDK authentication path.
+    const gateway = createGateway();
+    const authSource = process.env.AI_GATEWAY_API_KEY ? 'api-key-env' : 'sdk-oidc';
     const requested = new URL(req.url || '/', 'http://localhost').searchParams.get('model');
     let model = process.env.VERCEL_ENV === 'preview' && requested !== 'whisper'
       ? LIVE_TRANSCRIBE_MODEL : WHISPER_MODEL;
@@ -94,7 +64,7 @@ export default async function handler(req, res) {
     const { token, url } = session;
 
     if (!token) {
-      console.error('AI Gateway returned no transcription token', { authSource: credential.source });
+      console.error('AI Gateway returned no transcription token', { authSource: authSource });
       return res.status(503).json({
         error: 'Speech token was not created',
         detail: 'AI Gateway returned an empty transcription token.',
@@ -102,11 +72,11 @@ export default async function handler(req, res) {
       });
     }
 
-    console.log('Realtime transcription token created', { authSource: credential.source });
+    console.log('Realtime transcription token created', { authSource: authSource });
     return res.status(200).json({ token, url, model });
   } catch (error) {
     const info = safeError(error);
-    console.error('Failed to create transcription token:', info);
+    console.error('Failed to create transcription token:', { ...info, authSource: process.env.AI_GATEWAY_API_KEY ? 'api-key-env' : 'sdk-oidc' });
     return res.status(503).json({
       error: 'Speech token service failed',
       detail: 'The speech service is temporarily unavailable. Please try again.',
