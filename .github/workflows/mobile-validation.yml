@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      MOBILE_BACKEND_ORIGIN: ${{ inputs.backend_origin || 'https://mobile-test.voicetranslator.eu' }}
+      MOBILE_BACKEND_ORIGIN: ${{ inputs.backend_origin || 'https://voicetranslator-mobile-pilot.vercel.app' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,6 +60,16 @@ jobs:
         working-directory: mobile/android
         env:
           MOBILE_UNSIGNED_VALIDATION: 'true'
+      - name: Verify debug APK archive and record checksum
+        working-directory: mobile/android
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          unzip -tq "$apk"
+          unzip -p "$apk" assets/public/mobile-config.json | node -e 'let s="";process.stdin.on("data",v=>s+=v);process.stdin.on("end",()=>{if(JSON.parse(s).backend!==new URL(process.env.MOBILE_BACKEND_ORIGIN).origin)process.exit(1)})'
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk"
+          sha256sum "$apk" > app/build/outputs/apk/debug/SHA256SUMS
       - name: Grant this ephemeral runner access to its KVM device
         run: sudo chown "$(id -u):$(id -g)" /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -74,6 +84,7 @@ jobs:
           name: android-validation-not-for-store
           path: |
             mobile/android/app/build/outputs/apk/debug/*.apk
+            mobile/android/app/build/outputs/apk/debug/SHA256SUMS
             mobile/android/app/build/outputs/bundle/release/*.aab
             mobile/android/app/build/reports/
             mobile/android/app/build/outputs/androidTest-results/
@@ -82,7 +93,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     env:
-      MOBILE_BACKEND_ORIGIN: ${{ inputs.backend_origin || 'https://mobile-test.voicetranslator.eu' }}
+      MOBILE_BACKEND_ORIGIN: ${{ inputs.backend_origin || 'https://voicetranslator-mobile-pilot.vercel.app' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
