@@ -126,11 +126,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: node mobile/scripts/install-shared.mjs
       - name: Generate synthetic voice fixture
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
           espeak-ng -v en-us -s 140 -w /tmp/vt-test.wav "The appointment is tomorrow at ten."
+          espeak-ng -v en-us -s 140 -w /tmp/vt-realtime.wav "The amount is not fifty euros. It is one hundred and fifty euros. The appointment is tomorrow at nine fifteen."
+          ffmpeg -v error -y -i /tmp/vt-realtime.wav -af apad=pad_dur=1 -ar 24000 -ac 1 -f s16le /tmp/vt-realtime.pcm
       - name: Exercise actual isolated pilot backend
         run: |
           set -o pipefail
