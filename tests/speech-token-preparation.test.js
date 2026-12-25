@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createSpeechTokenPreparation,preparedSpeechUrl} from '../src/speech-token-preparation.js';
+const url='/api/transcription-token';
+const fixture=()=>{let time=0,calls=0,signal;const timers=new Map();let id=0;const cache=createSpeechTokenPreparation({now:()=>time,setTimer:fn=>{timers.set(++id,fn);return id},clearTimer:id=>timers.delete(id)});const fetcher=async(_,options)=>{calls++;signal=options.signal;return Response.json({token:'synthetic'})};return {cache,fetcher,get calls(){return calls},get signal(){return signal},advance:n=>{time+=n},expire:()=>[...timers.values()].forEach(fn=>fn())}};
+test('warm preparation is deduplicated and consumed once',async()=>{const f=fixture();f.cache.prepare(url,f.fetcher);f.cache.prepare(url,f.fetcher);const result=await f.cache.take(url,new AbortController().signal);assert.equal(result.data.token,'synthetic');assert.equal(f.calls,1);assert.equal(f.cache.take(url),null)});
+test('expired warm token cannot be consumed',async()=>{const f=fixture();f.cache.prepare(url,f.fetcher);await Promise.resolve();f.advance(4001);assert.equal(f.cache.take(url),null);assert.equal(f.signal.aborted,true)});
+test('withdrawal cancels unused token',async()=>{const f=fixture();f.cache.prepare(url,f.fetcher);await Promise.resolve();f.cache.clear();assert.equal(f.signal.aborted,true);assert.equal(f.cache.take(url),null)});
+test('model mismatch never reuses a token',async()=>{const f=fixture();f.cache.prepare(url,f.fetcher);await Promise.resolve();assert.equal(f.cache.take(url+'?model=whisper'),null);assert.equal(f.signal.aborted,true);assert.equal(preparedSpeechUrl('?speech=whisper'),url+'?model=whisper')});
+test('session cancellation aborts pending warm request',async()=>{const f=fixture();f.cache.prepare(url,f.fetcher);const controller=new AbortController();const task=f.cache.take(url,controller.signal);await Promise.resolve();controller.abort();assert.equal(f.signal.aborted,true);await task});
+test('expired timer clears pending request',async()=>{const f=fixture();f.cache.prepare(url,f.fetcher);await Promise.resolve();f.expire();assert.equal(f.signal.aborted,true);assert.equal(f.cache.take(url),null)});

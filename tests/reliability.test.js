@@ -8,6 +8,7 @@ import {OrderedTranslationQueue,requestTranslation,splitPhrases} from '../src/tr
 import {shouldRecover} from '../src/audio-health.js';
 import {LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,speechProviderOptions} from '../lib/speech-models.js';
 import {createPcmBuffer} from '../src/pcm-buffer.js';
+import {createPcmResampler,createTranscriptLedger} from '../src/listening-integrity.js';
 import {guessSourceLanguage} from '../src/source-language.js';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const twoPerson=readFileSync(new URL('../src/two-person-conversation.js',import.meta.url),'utf8')
@@ -18,7 +19,7 @@ function app(extra={}){
   document.getElementById('inputLang').value='fr-FR';document.getElementById('outputLang').value='en-US';
   const context=vm.createContext({document,navigator:{onLine:true,mediaDevices:{}},window:{addEventListener(){}},
     localStorage:{getItem(){return null},setItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,console,AbortController,
-    createLiveText,OrderedTranslationQueue,requestTranslation:async()=>({translation:'Hello'}),splitPhrases,shouldRecover,speechProviderOptions,createPcmBuffer,guessSourceLanguage,LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,URLSearchParams,performance,...extra});
+    createLiveText,OrderedTranslationQueue,requestTranslation:async()=>({translation:'Hello'}),splitPhrases,shouldRecover,speechProviderOptions,createPcmBuffer,createPcmResampler,createTranscriptLedger,guessSourceLanguage,LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,URLSearchParams,performance,...extra});
   vm.runInContext(frontend,context);return {context,document,run:code=>vm.runInContext(code,context)};
 }
 

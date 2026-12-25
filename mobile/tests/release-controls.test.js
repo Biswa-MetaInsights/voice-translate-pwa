@@ -49,3 +49,13 @@ test('invalid/failed reports do not pretend to have been saved or expose upstrea
   for(const body of [{category:'bad',feature:'speak'},{category:'other',feature:'speak',details:'x'.repeat(1001),includeDetails:true}]) {await handler({body},res);assert.equal(res.code,400);}
   await handler({body:{category:'other',feature:'speak'}},res); assert.equal(res.code,503); assert.doesNotMatch(JSON.stringify(res.body),/credential|audio|transcript/);
 });
+
+test('scoped gateway uses only its token, rejects unknown RPCs and never follows redirects',async()=>{
+  const env={MOBILE_SUPABASE_URL:'https://testref.supabase.co',MOBILE_CONTROL_TOKEN:'a'.repeat(64),MOBILE_SUPABASE_SECRET_KEY:'unused'};
+  let calls=0;
+  const fetchImpl=async(url,options)=>{calls++;assert.equal(url,'https://testref.supabase.co/functions/v1/vt-mobile-control-gateway');assert.equal(options.headers['x-vt-control-key'],env.MOBILE_CONTROL_TOKEN);assert.equal(options.headers.apikey,undefined);assert.equal(options.redirect,'error');assert.deepEqual(JSON.parse(options.body),{name:'vt_mobile_admit',body:{test:true}});return Response.json(true);};
+  assert.equal(await mobileRpc('vt_mobile_admit',{test:true},{env,fetchImpl}),true);
+  await assert.rejects(mobileRpc('vt_mobile_purge',{},{env,fetchImpl}));
+  await assert.rejects(mobileRpc('vt_mobile_admit',{},{env:{...env,MOBILE_CONTROL_TOKEN:'bad'},fetchImpl}));
+  assert.equal(calls,1);
+});
