@@ -17,7 +17,7 @@ function app(extra={}){
   const document=createDocument();
   document.getElementById('inputLang').value='fr-FR';document.getElementById('outputLang').value='en-US';
   const context=vm.createContext({document,navigator:{onLine:true,mediaDevices:{}},window:{addEventListener(){}},
-    localStorage:{getItem(){return null},setItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,console,AbortController,
+    localStorage:{getItem(){return null},setItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,console,AbortController,
     createLiveText,OrderedTranslationQueue,requestTranslation:async()=>({translation:'Hello'}),splitPhrases,shouldRecover,speechProviderOptions,createPcmBuffer,guessSourceLanguage,LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,URLSearchParams,performance,...extra});
   vm.runInContext(frontend,context);return {context,document,run:code=>vm.runInContext(code,context)};
 }
@@ -143,7 +143,7 @@ test('continuous word updates keep the first preview timer and show a likely lan
   assert.equal(label.textContent,'Likely: French');
   assert.equal(clock.timers.size,1);
   assert.equal(clock.timers.get(timer),scheduled);
-  assert.equal(scheduled.ms,180);
+  assert.equal(scheduled.ms,100);
   scheduled.fn();
   assert.equal(requests[0].text,'Bonjour comment allez-vous');
   assert.equal(requests[0].sourceLanguage,'auto');
@@ -169,10 +169,69 @@ test('speech-token timeout covers JSON body after headers',async()=>{
     return {ok:true,status:200,json:()=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true}))};
   }});
   run('createMicrophonePcmStream=async()=>null;wantsListening=true;var listening=startListening()');await tick();
-  const timeout=[...clock.timers.values()].find(x=>x.ms===20_000);
+  const timeout=[...clock.timers.values()].find(x=>x.ms===12_000);
   assert.ok(timeout,'timeout must remain active until token JSON finishes');
   timeout.fn();await run('listening');assert.equal(signal.aborted,true);
 });
+
+test('normal mode prepares capture during permission and keeps the first audio while the token loads',async()=>{
+  const clock=fakeTimers();
+  const startup=[];
+  let grantPermission,resolveToken,capturePort;
+  const track={addEventListener(){},stop(){}};
+  const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+  const token=new Promise(resolve=>{resolveToken=resolve});
+  const node=()=>({connect(){},disconnect(){}});
+  class AudioContext {
+    sampleRate=24000;
+    state='suspended';
+    destination={};
+    audioWorklet={addModule:async()=>{startup.push('worklet')}};
+    async resume(){startup.push('resume');this.state='running'}
+    createMediaStreamSource(){return node()}
+    createGain(){return {...node(),gain:{value:1}}}
+    async close(){}
+  }
+  class AudioWorkletNode {
+    port={close(){}};
+    constructor(){capturePort=this.port}
+    connect(){}
+    disconnect(){}
+  }
+  const {run,document}=app({...clock,AudioWorkletNode,window:{addEventListener(){},AudioContext},
+    navigator:{onLine:true,mediaDevices:{getUserMedia(){
+      startup.push('permission');
+      return new Promise(resolve=>{grantPermission=resolve});
+    }}},
+    fetch:()=>{startup.push('token');return token},
+    createGateway:()=>({transcriptionModel:()=>({})}),
+    streamTranscribe:({audio})=>({fullStream:(async function*(){
+      const reader=audio.getReader();
+      try{
+        const {value}=await reader.read();
+        assert.equal(value.byteLength,960);
+        assert.equal(new DataView(value.buffer).getInt16(0,true),8191);
+        yield {type:'transcript-partial',id:'first',text:'Bonjour'};
+        await reader.read();
+      }finally{reader.releaseLock()}
+    })()})
+  });
+  const speech=document.getElementById('speechState');
+  await document.getElementById('micSourceBtn').onclick();
+  document.getElementById('mic').onclick();
+  assert.deepEqual(startup,['permission','resume','worklet','token']);
+  assert.equal(speech.textContent,'Connecting');
+  grantPermission(stream);
+  await tick();
+  assert.equal(speech.textContent,'Connecting');
+  capturePort.onmessage({data:new Float32Array(480).fill(0.25)});
+  assert.equal(speech.textContent,'Listening');
+  resolveToken({ok:true,json:async()=>({token:'ephemeral'})});
+  await tick();
+  assert.equal(document.getElementById('transcript').textContent,'Bonjour');
+  await run('stopListening()');
+});
+
 test('old speech failure cannot mark a new session as microphone blocked',async()=>{
   const clock=fakeTimers();let closeOld;
   const {run,context}=app({...clock,navigator:{onLine:true,mediaDevices:{getUserMedia(){}}},console:{log(){},warn(){},error(){}},
@@ -341,6 +400,7 @@ test('MP3 download snapshots completed turns and live translation continues whil
     requestTranslation:async job=>({translation:job.text==='Bonjour'?'Hello':'Thank you'})
   });
   const download=document.getElementById('downloadMp3'),link=document.getElementById('mp3Save');link.click=()=>saved++;
+  await document.getElementById('micSourceBtn').onclick();
   run("queueFinalTranslation('Bonjour')");await tick();assert.equal(download.disabled,false);
   const exporting=download.onclick();
   run("queueFinalTranslation('Merci')");await tick();
@@ -354,6 +414,7 @@ test('MP3 download snapshots completed turns and live translation continues whil
 test('Clear cancels an export and removes its conversation snapshot from the screen',async()=>{
   let signal;
   const {run,document}=app({createConversationMp3:(_,options)=>{signal=options.signal;return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(new DOMException('Cancelled','AbortError')),{once:true}))}});
+  await document.getElementById('micSourceBtn').onclick();
   run("queueFinalTranslation('Bonjour')");await tick();
   const exporting=document.getElementById('downloadMp3').onclick();
   document.getElementById('clear').onclick();await exporting;
@@ -433,12 +494,13 @@ test('two people keep fixed languages, finish recognition, and hear each complet
   assert.equal(doc.getElementById('outputLang').value, 'en-US');
 });
 
-test('conversation handoff labels teacher and mother and requires an explicit Take turn after playback', async () => {
+test('conversation handoff uses participant names and requires an explicit Take turn after playback', async () => {
   let finishPlayback;
   const {run, document: doc, context} = app({requestTranslation: async job => ({translation: job.targetLanguage === 'ar-AE' ? 'ترجمة المعلم' : 'Translation of mother'})});
   context.voice=[];
   context.playback=new Promise(resolve=>{finishPlayback=resolve});
   run(`startListening=async()=>{}; speakText=(text,options)=>{voice.push([text,options.lang]);options.feedback.onPlaying();liveVoiceQueue=playback;return true};document.getElementById('conversationAutoplay').checked=true`);
+  doc.getElementById('personOneName').value='Teacher';doc.getElementById('personTwoName').value='Mother';
   await openTwoPersonMode({document:doc});
   const teacher=doc.getElementById('personOneTurn'), mother=doc.getElementById('personTwoTurn');
   assert.match(teacher.textContent,/Teacher.*English/);
@@ -689,4 +751,38 @@ test('conversation drains captured PCM through realtime transcription and keeps 
   assert.equal(translated[0].targetLanguage, 'en-US');
   assert.match(visibleTurns(doc).map(turn => turn.textContent).join(' '), /The appointment is at 9:15/);
   assert.equal(speaker.disabled, false);
+});
+
+test('ended conversations offer a UTF-8 bullet summary download and clear it when starting over', async () => {
+  const points = ['Meet Friday at 10:30.', 'أحضر دفترًا وقلمًا.'];
+  let exported;
+  const revoked = [];
+  const {run, document: doc} = app({
+    Blob,
+    URL: {createObjectURL(file) { exported = file; return 'blob:summary'; }, revokeObjectURL(url) { revoked.push(url); }},
+    fetch: async path => {
+      assert.equal(path, '/api/conversation-summary');
+      return Response.json({points});
+    }
+  });
+  run('startListening=async()=>{}');
+  await openTwoPersonMode({document: doc});
+  const link = doc.getElementById('downloadConversationSummary');
+  assert.equal(link.getAttribute('href'), null);
+  doc.getElementById('personOneTurn').onclick();
+  run("commitCapturedSpeech('Meet Friday at 10:30')");
+  await run('conversation.finish()');
+  await tick();
+  doc.getElementById('endConversation').onclick();
+  await tick();
+  assert.equal(link.hidden, false);
+  assert.equal(link.getAttribute('href'), 'blob:summary');
+  assert.deepEqual(doc.getElementById('conversationSummaryPoints').children.map(item => item.textContent), points);
+  assert.equal(exported.type, 'text/plain;charset=utf-8');
+  assert.equal(await exported.text(), 'Person 1 / Person 2\n\n• Meet Friday at 10:30.\n• أحضر دفترًا وقلمًا.\n');
+  doc.getElementById('newConversation').onclick();
+  doc.getElementById('startOverConversation').onclick();
+  assert.equal(link.hidden, true);
+  assert.equal(link.getAttribute('href'), null);
+  assert.deepEqual(revoked, ['blob:summary']);
 });
