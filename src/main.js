@@ -5,6 +5,7 @@ import { createConversationMp3 } from './conversation-export.js';
 import { createLiveText } from './live-text.js';
 import { shouldRecover } from './audio-health.js';
 import { createPcmBuffer } from './pcm-buffer.js';
+import { createPcmResampler, createTranscriptLedger } from './listening-integrity.js';
 import { LIVE_TRANSCRIBE_MODEL, WHISPER_MODEL, speechProviderOptions } from '../lib/speech-models.js';
 import { guessSourceLanguage } from './source-language.js';
 import { setupTwoPersonConversation } from './two-person-conversation.js';
@@ -561,7 +562,6 @@ function renderThemes(){
 document.getElementById('themeBtn').onclick=()=>{renderThemes();openSheet('themeSheet')};
 
 function floatTo16BitPCM(float32){const buffer=new ArrayBuffer(float32.length*2),view=new DataView(buffer);for(let i=0,o=0;i<float32.length;i++,o+=2){const s=Math.max(-1,Math.min(1,float32[i]));view.setInt16(o,s<0?s*0x8000:s*0x7fff,true)}return new Uint8Array(buffer)}
-function resampleTo24k(samples,inputRate){if(inputRate===24000)return samples;const ratio=inputRate/24000,len=Math.max(1,Math.round(samples.length/ratio)),out=new Float32Array(len);for(let i=0;i<len;i++){const p=i*ratio,l=Math.floor(p),r=Math.min(l+1,samples.length-1),f=p-l;out[i]=samples[l]*(1-f)+samples[r]*f}return out}
 
 
 // Session content stays in memory. Only the last three source phrases are sent
@@ -727,13 +727,15 @@ async function createMicrophonePcmStream(sessionId,onFirstFrame){
     // Keep meeting capture's media picker ahead of audio setup.
     if(meeting)await mediaTask;
     if(!captureIsCurrent())throw new DOMException('Capture cancelled','AbortError');
-    captureContext=new (window.AudioContext||window.webkitAudioContext)({sampleRate:24000,latencyHint:'interactive'});
+    const AudioContextClass=window.AudioContext||window.webkitAudioContext;
+    try{captureContext=new AudioContextClass({sampleRate:24000,latencyHint:'interactive'})}
+    catch(error){if(!['NotSupportedError','TypeError'].includes(error?.name))throw error;captureContext=new AudioContextClass({latencyHint:'interactive'})}
     audioContext=captureContext;
     useWorklet=Boolean(captureContext.audioWorklet&&typeof AudioWorkletNode!=='undefined');
     await Promise.all([
       mediaTask,
       captureContext.state==='suspended'?captureContext.resume():undefined,
-      useWorklet?captureContext.audioWorklet.addModule('/pcm-worklet.js'):undefined
+      useWorklet?captureContext.audioWorklet.addModule('/pcm-worklet.js').catch(()=>{useWorklet=false}):undefined
     ]);
   }catch(error){
     acceptingStream=false;
@@ -750,6 +752,7 @@ async function createMicrophonePcmStream(sessionId,onFirstFrame){
     renderDiagnostics();
   });
   microphoneBuffer=buffer;
+  const resample=createPcmResampler(captureContext.sampleRate);
   const receive=samples=>{
     if(!wantsListening||microphoneBuffer!==buffer||conversation.isFinishing)return;
     lastAudioAt=Date.now();markMicTiming('firstAudioFrame');
@@ -760,7 +763,8 @@ async function createMicrophonePcmStream(sessionId,onFirstFrame){
       lastVoiceAt=lastAudioAt;markMicTiming('firstVoiceEnergy');
       voiceMs+=samples.length*1000/captureContext.sampleRate;
     }
-    buffer.push(floatTo16BitPCM(resampleTo24k(samples,captureContext.sampleRate)));
+    const pcm=resample(samples);
+    if(pcm.length)buffer.push(floatTo16BitPCM(pcm));
     if(onFirstFrame){
       onFirstFrame();
       onFirstFrame=null;
@@ -937,6 +941,7 @@ async function startListening(isReconnect=false){
   let failureStage='microphone';
   let speechModel=WHISPER_MODEL;
   let receivedRealtimeEvent=false;
+  const completedSegments=createTranscriptLedger();
   try{
     const sessionController=new AbortController();speechController=sessionController;
     setDiagnostic('microphone','pending');
@@ -992,6 +997,7 @@ async function startListening(isReconnect=false){
         if(normalStartup)statusEl.innerHTML='<span class="liveDot"></span>Listening — tap again to stop';
       }
       lastTranscriptAt=Date.now();voiceMs=0;
+      if(completedSegments.has(part.id))continue;
       const segment=speechSegments.get(part.id)||{text:'',final:false};
       if(segment.final)continue;
       if(part.type==='transcript-delta')segment.text+=part.delta||'';
@@ -1005,6 +1011,7 @@ async function startListening(isReconnect=false){
       for(const [id,current] of speechSegments){
         if(!current.final)break;
         speechSegments.delete(id);
+        completedSegments.mark(id);
         const text=normalizeSpaces(current.text);
         if(text){
           commitCapturedSpeech(text);
@@ -1019,7 +1026,7 @@ async function startListening(isReconnect=false){
       }
     }
 
-    if(turnDrain?.session===sessionId){turnDrain.resolve(true);return}
+    if(turnDrain?.session===sessionId){turnDrain.resolve(!interimTranscript);return}
     if(wantsListening&&sessionId===transcriptionSession){
       if(!receivedRealtimeEvent){
         if(speechModel===LIVE_TRANSCRIBE_MODEL)preferWhisper=true;
@@ -1054,7 +1061,7 @@ async function startListening(isReconnect=false){
       clearTimeout(reconnectTimer);
       mic.classList.remove('listening');mic.textContent='🎤';mic.setAttribute('aria-label','Start listening');mic.setAttribute('aria-pressed','false');
       speechState.textContent='Microphone blocked';
-      statusEl.textContent='Microphone access is blocked. On iPhone, open this page in Safari and allow microphone access.';
+      statusEl.textContent=document.body?.dataset?.mobileScreen?'Microphone access is blocked. Allow microphone access in your device settings, then try again.':'Microphone access is blocked. Allow microphone access in your browser settings.';
       failConversationCapture();
       return;
     }
@@ -1098,7 +1105,18 @@ function beginListening(){
   resetDiagnostics();
   return startListening(false);
 }
-mic.onclick=()=>wantsListening?stopListening(true):beginListening();
+let finishingMicrophone=false;
+mic.onclick=async()=>{
+  if(finishingMicrophone)return;
+  if(!wantsListening)return beginListening();
+  finishingMicrophone=true;
+  try{
+    statusEl.textContent='Finishing the last words…';
+    const warning=await finishConversationCapture();
+    speechState.textContent=committedTranscript?'Stopped':'';
+    statusEl.textContent=warning||'Stopped — tap the microphone to continue';
+  }finally{finishingMicrophone=false;}
+};
 document.getElementById('swap').onclick=async()=>{const resumeListening=wantsListening;if(resumeListening)await stopListening(false);const a=input.value;input.value=output.value;output.value=a;updateLanguageButtons();noteUse(input.value);noteUse(output.value);resetTranslationPipeline(true);if(resumeListening){wantsListening=true;reconnectAttempts=0;await startListening(false)}};
 document.getElementById('clear').onclick=()=>{clearMp3Download();speechSegments.clear();committedTranscript='';interimTranscript='';lastRequestedText='';lastLiveVoiceSource='';cancelVoice();resetTranslationPipeline();clearTimeout(liveVoicePauseTimer);if('speechSynthesis' in window)speechSynthesis.cancel();setTranscript();setTranslation('');translationState.textContent='';speechState.textContent=isListening?'Listening':'';statusEl.textContent=isListening?'Listening — tap the microphone to stop':'Tap the microphone and start speaking'};
 copyBtn.onclick=async()=>{if(translationEl.classList.contains('placeholder'))return;try{await navigator.clipboard.writeText(translationEl.textContent);statusEl.textContent='Translation copied'}catch{statusEl.textContent='Copy failed'}};
