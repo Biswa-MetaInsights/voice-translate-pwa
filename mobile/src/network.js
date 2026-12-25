@@ -11,9 +11,10 @@ export function validateBackend(value, { allowProduction = false } = {}) {
   }
   return url.origin;
 }
-export function createMobileFetch({ backend, localOrigin, fetchImpl = fetch }) {
+export function createMobileFetch({ backend, localOrigin, fetchImpl = fetch, onFailure = () => {} }) {
   const base = validateBackend(backend, { allowProduction: true });
   const local = new URL(localOrigin);
+  const notify = failure => { try { onFailure(failure); } catch { /* Diagnostics cannot interrupt translation. */ } };
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input, local);
     // URL.origin is "null" for the capacitor:// custom scheme on iOS.
@@ -27,6 +28,13 @@ export function createMobileFetch({ backend, localOrigin, fetchImpl = fetch }) {
     const target = base + '/api/mobile/v1/' + route + url.search;
     const options = { ...(input instanceof Request ? { method: input.method, headers: input.headers, body: input.body, signal: input.signal, duplex: 'half' } : {}),
       ...init, credentials: 'omit', redirect: 'error', cache: 'no-store', mode: 'cors' };
-    return fetchImpl(target, options);
+    try {
+      const response = await fetchImpl(target, options);
+      if (!response.ok) notify({ route, status: response.status });
+      return response;
+    } catch (error) {
+      if (!options.signal?.aborted && error?.name !== 'AbortError') notify({ route, status: 0 });
+      throw error;
+    }
   };
 }

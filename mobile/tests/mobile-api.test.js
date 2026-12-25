@@ -5,10 +5,21 @@ import { createVoiceNoteHandler } from '../../lib/voice-note/handler.js';
 const enabled = { MOBILE_API_ENABLED: 'true' };
 test('mobile API is disabled by default and rejects unknown/null/missing origins', () => {
   assert.equal(mobileAccess({ method: 'POST', origin: 'https://localhost' }, {}).status, 503);
+  const preflight = mobileAccess({ method: 'OPTIONS', origin: 'https://localhost', requestedMethod: 'POST' }, {});
+  assert.equal(preflight.status, 204);
+  const disabled = mobileAccess({ method: 'POST', origin: 'https://localhost' }, {});
+  assert.equal(disabled.headers['Access-Control-Allow-Origin'], 'https://localhost');
+  assert.equal(mobileAccess({ method: 'OPTIONS', origin: 'https://evil.test', requestedMethod: 'POST' }, {}).status, 403);
   for (const origin of [undefined, null, 'null', 'https://localhost.evil.test', 'https://voicetranslator.eu', 'http://localhost']) {
     const access = mobileAccess({ method: 'POST', origin }, enabled);
     assert.equal(access.status, 403); assert.equal(access.headers['Access-Control-Allow-Origin'], undefined);
   }
+});
+test('disabled POST never reaches admission or provider', async () => {
+  const res = { headers: {}, setHeader(k,v){this.headers[k]=v;}, status(n){this.code=n;return this;}, json(body){this.body=body;} };
+  await withMobileAccess(() => assert.fail('provider invoked'), {}, { admit: async () => assert.fail('admission invoked') })({method:'POST',headers:{origin:'https://localhost'}},res);
+  assert.equal(res.code,503);
+  assert.equal(res.headers['Access-Control-Allow-Origin'],'https://localhost');
 });
 test('only the supported native origins and POST preflight headers are allowed', () => {
   for (const origin of ['capacitor://localhost', 'https://localhost']) {
