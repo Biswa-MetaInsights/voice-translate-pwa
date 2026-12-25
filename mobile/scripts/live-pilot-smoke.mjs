@@ -43,7 +43,7 @@ function noisy(pcm,snrDb){
  for(let i=0;i<out.length;i+=2){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const sample=out.readInt16LE(i)+32768*amplitude*(2*seed/4294967296-1);out.writeInt16LE(Math.max(-32768,Math.min(32767,Math.round(sample))),i);}
  return out;
 }
-async function realtime(pcm,label,maxWer){
+async function realtime(pcm,label,maxWer,firstTextLimitMs){
  const started=performance.now();
  const response=await post('transcription-token?model=whisper',{});
  status(response,200);const j=await response.json();assert.equal(j.model,WHISPER_MODEL);assert.ok(j.token);
@@ -61,11 +61,11 @@ async function realtime(pcm,label,maxWer){
    for await(const part of result.fullStream){if(part.type==='error')throw Error('realtime stream error');if((part.text||part.delta)?.trim())firstTextMs??=Math.round(performance.now()-firstAudioAt);}
    const actual=normalize(await result.text);const errorRate=wer(reference,actual);
    console.log(JSON.stringify({fixture:label,tokenMs,firstTextMs,wordErrorRate:errorRate,totalMs:Math.round(performance.now()-started),criticalWordsPreserved:['not','50','150','tomorrow','915'].every(word=>actual.includes(word))}));
-   assert.ok(Number.isFinite(firstTextMs),'no first text');assert.ok(firstTextMs<=8000,'first text exceeded provisional 8s gate');assert.ok(errorRate<=maxWer,'WER exceeds gate');assert.ok(['not','50','150','tomorrow','915'].every(word=>actual.includes(word)),'critical words missing');
+   assert.ok(Number.isFinite(firstTextMs),'no first text');assert.ok(firstTextMs<=firstTextLimitMs,'first text exceeded latency gate');assert.ok(errorRate<=maxWer,'WER exceeds gate');assert.ok(['not','50','150','tomorrow','915'].every(word=>actual.includes(word)),'critical words missing');
  }catch{throw Error('Realtime recognition or accuracy gate failed; inspect metrics without credentials');}
 }
-await check('realtime actual English audio clean',()=>realtime(fixture,'clean',.2));
-await check('realtime actual English audio plus 10 dB synthetic noise',()=>realtime(noisy(fixture,10),'synthetic noise 10 dB',.4));
+await check('realtime actual English audio clean',()=>realtime(fixture,'clean',.2,1500));
+await check('realtime actual English audio plus 10 dB synthetic noise',()=>realtime(noisy(fixture,10),'synthetic noise 10 dB',.4,2500));
 
 console.log(JSON.stringify({total:outcomes.length,passed:outcomes.filter(x=>x.pass).length,outcomes}));
 if(outcomes.some(x=>!x.pass))process.exitCode=1;
