@@ -1,0 +1,24 @@
+name: Mobile realtime authorization diagnostic
+on:
+  push:
+    branches: [fix/mobile-scoped-control-gateway]
+    paths: ['.github/workflows/mobile-realtime-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Probe isolated mobile diagnostic deployment
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          const root='https://voicetranslator-mobile-pilot-i3359sfti-metainsights.vercel.app/api/mobile/v1/';
+          const categories=new Set(['customer_verification','free_tier_restriction','budget_or_credits','model_access','credential_type_restricted','token_permission','unclassified']);
+          for(const suffix of ['transcription-token?model=whisper','transcription-token']){
+            const r=await fetch(root+suffix,{method:'POST',headers:{Origin:'https://localhost','Content-Type':'application/json'},body:'{}',redirect:'error',signal:AbortSignal.timeout(20000)});
+            const j=await r.json().catch(()=>({}));
+            console.log(JSON.stringify({route:suffix,http:r.status,upstream:Number(j.upstreamStatus)||null,category:categories.has(j.upstreamCategory)?j.upstreamCategory:null,tokenIssued:typeof j.token==='string'&&j.token.length>0,model:['openai/gpt-realtime-whisper','openai/gpt-live-transcribe'].includes(j.model)?j.model:null}));
+          }
+          JS

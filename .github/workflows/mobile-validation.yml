@@ -114,3 +114,34 @@ jobs:
         working-directory: mobile
       - run: xcodebuild -project App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
         working-directory: mobile/ios
+  live-pilot-adversarial:
+    # Only this first-party test branch may consume the pilot's AI budget.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/mobile-scoped-control-gateway'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node mobile/scripts/install-shared.mjs
+      - name: Generate synthetic voice fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends espeak-ng ffmpeg
+          espeak-ng -v en-us -s 140 -w /tmp/vt-test.wav "The appointment is tomorrow at ten."
+          espeak-ng -v en-us -s 140 -w /tmp/vt-realtime.wav "The amount is not fifty euros. It is one hundred and fifty euros. The appointment is tomorrow at nine fifteen."
+          ffmpeg -v error -y -i /tmp/vt-realtime.wav -af apad=pad_dur=1 -ar 24000 -ac 1 -f s16le /tmp/vt-realtime.pcm
+      - name: Exercise actual isolated pilot backend
+        run: |
+          set -o pipefail
+          node mobile/scripts/live-pilot-smoke.mjs | tee /tmp/vt-pilot-results.txt
+          ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1 /tmp/vt-test-voice.mp3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-pilot-test-results
+          path: /tmp/vt-pilot-results.txt
+          retention-days: 7

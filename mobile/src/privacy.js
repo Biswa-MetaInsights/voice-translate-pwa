@@ -1,3 +1,4 @@
+import { mobileSpeechPreparation, preparedSpeechUrl } from '../../src/speech-token-preparation.js';
 export const NOTICE_VERSION = 'mobile-audio-2026-11-26';
 export const PRIVACY_SECTIONS = [
   ['Who provides this app', 'VoiceTranslator.eu is provided by MetaInsights BV, Belgium. Contact metainsights.bv@gmail.com for privacy, access or deletion requests. This notice covers the mobile app. Updated 26 November 2026.'],
@@ -27,9 +28,22 @@ export function installMobilePrivacy() {
     const a = event.target.closest?.('a[href="/privacy.html"]');
     if (a) { event.preventDefault(); showPrivacy(); }
   });
+  // Warm exactly one short-lived token only after agreement and an explicit capture gesture.
+  const warm=()=>{if(navigator.onLine&&!document.hidden)mobileSpeechPreparation.prepare(preparedSpeechUrl(location.search));};
+  document.addEventListener('pointerdown', event => {
+    if(!event.isTrusted||!(acceptedInMemory||consentGranted()))return;
+    const control=event.target.closest?.('#mic, #personOneTurn, #personTwoTurn');
+    if(!control||control.disabled||control.classList.contains('listening')||control.getAttribute('aria-pressed')==='true')return;
+    warm();
+  },true);
+  document.addEventListener('pointercancel',()=>mobileSpeechPreparation.clear(),true);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)mobileSpeechPreparation.clear()});
+  window.addEventListener('pagehide',()=>mobileSpeechPreparation.clear());
+  window.addEventListener('offline',()=>mobileSpeechPreparation.clear());
   let prompting = false;
   document.addEventListener('click', event => {
     const control = event.target.closest?.('#mic, #beginConversation, #personOneTurn, #personTwoTurn, #continueConversation');
+    if(control&&(acceptedInMemory||consentGranted())&&['beginConversation','continueConversation'].includes(control.id)&&!control.disabled)warm();
     if (!control || (control.id === 'mic' && control.classList.contains('listening')) ||
       (['personOneTurn','personTwoTurn'].includes(control.id) && control.getAttribute('aria-pressed') === 'true') || acceptedInMemory || consentGranted()) return;
     event.preventDefault(); event.stopImmediatePropagation();
@@ -59,6 +73,7 @@ function showPrivacy() {
   }
   button(root, 'Withdraw live-processing choice', () => {
     acceptedInMemory = false;
+    mobileSpeechPreparation.clear();
     try { sessionStorage.removeItem('vt-processing-notice'); } catch { /* No stored choice. */ }
     const mic = document.getElementById('mic'); if (mic?.classList.contains('listening')) mic.click();
     root.close();
