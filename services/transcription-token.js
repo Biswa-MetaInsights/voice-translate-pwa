@@ -55,8 +55,10 @@ export default async function handler(req, res) {
   try {
     // The SDK resolves OIDC from the invocation itself. Passing a JWT as an
     // explicit apiKey selects a different SDK authentication path.
-    const gateway = createGateway();
-    const authSource = process.env.AI_GATEWAY_API_KEY ? 'api-key-env' : 'sdk-oidc';
+    // Mobile-only credential: never override existing translation/TTS auth.
+    const dedicatedKey = process.env.MOBILE_REALTIME_GATEWAY_KEY;
+    const gateway = dedicatedKey ? createGateway({ apiKey: dedicatedKey }) : createGateway();
+    const authSource = dedicatedKey ? 'mobile-realtime-key' : process.env.AI_GATEWAY_API_KEY ? 'api-key-env' : 'sdk-oidc';
     const requested = new URL(req.url || '/', 'http://localhost').searchParams.get('model');
     let model = process.env.VERCEL_ENV === 'preview' && requested !== 'whisper'
       ? LIVE_TRANSCRIBE_MODEL : WHISPER_MODEL;
@@ -85,7 +87,7 @@ export default async function handler(req, res) {
     return res.status(200).json({ token, url, model });
   } catch (error) {
     const info = safeError(error);
-    console.error('Failed to create transcription token:', { ...info, authSource: process.env.AI_GATEWAY_API_KEY ? 'api-key-env' : 'sdk-oidc' });
+    console.error('Failed to create transcription token:', { ...info, authSource: process.env.MOBILE_REALTIME_GATEWAY_KEY ? 'mobile-realtime-key' : process.env.AI_GATEWAY_API_KEY ? 'api-key-env' : 'sdk-oidc' });
     return res.status(503).json({
       error: 'Speech token service failed',
       detail: 'The speech service is temporarily unavailable. Please try again.',
