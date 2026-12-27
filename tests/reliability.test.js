@@ -804,7 +804,7 @@ test('busy microphone stops reconnect loop and supports manual retry without cle
   const clock=fakeTimers();
   const {run,document}=app({...clock,navigator:{onLine:true,mediaDevices:{getUserMedia(){}}},fetch:async()=>({ok:true,json:async()=>({token:'fixture'})})});
   run("audioSourceMode='mic';committedTranscript='Earlier speech';createMicrophonePcmStream=async()=>{throw Object.assign(new Error('Failed to start the audio device'),{name:'NotReadableError'})};var attempt=beginListening()");
-  await run('attempt');
+  await run('attempt');await tick();
   assert.match(document.getElementById('status').textContent,/temporarily unavailable.*another app or call/);
   assert.equal(run('wantsListening||isListening||usingBrowserFallback'),false);
   assert.equal(run('retryMicrophoneButton.hidden'),false);
@@ -818,8 +818,7 @@ test('busy microphone stops reconnect loop and supports manual retry without cle
 
 test('conversation microphone interruption retries same speaker without removing completed speech',async()=>{
   const {run,document:doc}=app();
-  run('beginListening=()=>{}'); // capture callback retains original; stub the lower-level start.
-  run('startListening=()=>{}');
+  run('startListening=()=>{}'); // Stub audio startup; exercise the real conversation controls.
   doc.getElementById('beginConversation').onclick();
   const first=doc.getElementById('personOneTurn');
   first.onclick();
