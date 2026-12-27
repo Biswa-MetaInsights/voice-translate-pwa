@@ -26,8 +26,17 @@ function allowed(req) {
 
 function safeError(error) {
   const status = Number(error?.statusCode || error?.status || error?.response?.status || 0) || undefined;
-  // Upstream messages can contain credential fragments. Never return or log them.
-  return { status };
+  // Never emit upstream messages, bodies, headers or credentials. Classify
+  // locally and emit only a fixed, bounded vocabulary.
+  const raw=String(error?.message||'')+' '+String(error?.responseBody||'');
+  let category='unclassified';
+  if(/customer_verification_required|payment method|verify.{0,30}payment/i.test(raw))category='customer_verification';
+  else if(/free.tier|free credits|free plan/i.test(raw))category='free_tier_restriction';
+  else if(/quota_for_entity_exceeded|insufficient_funds|budget exceeded/i.test(raw))category='budget_or_credits';
+  else if(/model.{0,40}(not allowed|not available|not enabled|restricted|access denied)/i.test(raw))category='model_access';
+  else if(/(oidc|workload identity).{0,60}(not supported|not permitted|not allowed|unsupported|forbidden)|api.key.{0,40}(required|only)/i.test(raw))category='credential_type_restricted';
+  else if(/token.{0,40}(permission|scope|not allowed)|permission.{0,40}token/i.test(raw))category='token_permission';
+  return { status, category };
 }
 
 export default async function handler(req, res) {
@@ -57,7 +66,7 @@ export default async function handler(req, res) {
       session = await issueToken();
     } catch (error) {
       if (model === WHISPER_MODEL) throw error;
-      console.warn('Live transcription token unavailable', safeError(error));
+      console.warn('Live transcription token unavailable', { model, ...safeError(error) });
       model = WHISPER_MODEL;
       session = await issueToken();
     }
@@ -82,6 +91,7 @@ export default async function handler(req, res) {
       detail: 'The speech service is temporarily unavailable. Please try again.',
       code: 'gateway_token_failed',
       upstreamStatus: info.status,
+      upstreamCategory: info.category,
     });
   }
 }
