@@ -813,9 +813,9 @@ function classifyMicrophoneFailure(error){
   const message=String(error?.message||'').toLowerCase();
   if(name==='NotReadableError'||name==='TrackStartError'||name==='audio-capture'||
     /failed to start (the )?audio device|could not start (the )?(audio source|microphone)|device (is )?(busy|in use)|microphone (is )?in use|audio device (is )?unavailable/.test(message))return 'device';
+  if(name==='service-not-allowed')return 'service';
   if(name==='NotAllowedError'||name==='SecurityError'||name==='PermissionDeniedError'||
     name==='not-allowed'||/permission|not allowed/.test(message))return 'permission';
-  if(name==='service-not-allowed')return 'service';
   if(name==='NotFoundError'||/no microphone|requested device not found/.test(message))return 'missing';
   return '';
 }
