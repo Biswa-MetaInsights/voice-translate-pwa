@@ -47,6 +47,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   let handoff = null;
   let playback = null;
   let nextSpeaker = null;
+  let retrySpeaker = null;
   let summaryLanguage = '';
   let summaryRequest = null;
   const turns = [];
@@ -77,8 +78,8 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       button.dataset.next = String(Boolean(session && !active && !handoff && !playback && person === nextSpeaker));
       const language = session[person];
       const label = participantNames[person];
-      button.setAttribute('aria-label', label + ' · ' + language.name + (selected ? ' · Finish turn' : ' · Take turn'));
-      button.textContent = selected ? (finishing ? 'Finishing…' : 'Finish turn')
+      button.setAttribute('aria-label', label + ' · ' + language.name + (selected ? ' · Finish turn' : retrySpeaker === person ? ' · Retry microphone' : ' · Take turn'));
+      button.textContent = !blocked && retrySpeaker === person ? 'Retry microphone · ' + label : selected ? (finishing ? 'Finishing…' : 'Finish turn')
         : (nextSpeaker === person ? 'Take turn · ' : '') + label + ' · ' + language.name;
     });
     for (const turn of turns) {
@@ -89,6 +90,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
 
   function ready(next, message = '') {
     nextSpeaker = next;
+    retrySpeaker = null;
     if (ended) status.textContent = message ? 'Conversation ended. ' + message : 'Conversation ended.';
     else if (session) status.textContent = message || (next == null ? 'Choose who speaks first, then tap Take turn.'
       : participantNames[next] + ' speaks ' + session[next].name + '. Tap Take turn when ready.');
@@ -240,7 +242,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   function finishHandoff(turn) {
     if (handoff !== turn || turn.pending) return;
     handoff = null;
-    const next = 1 - turn.person;
+    const next = turn.retryMicrophone ? turn.person : 1 - turn.person;
     const canPlay = autoplay.checked && !turn.captureWarning &&
       turn.parts.every(part => part.translation && !part.needsReview);
     const failed = turn.parts.some(part => part.failed);
@@ -251,7 +253,10 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       // Playback is part of the completed turn; only the explicit Take turn button starts the next microphone turn.
       void playTurn(turn, true);
       if (message) status.textContent = message;
-    } else ready(next, message);
+    } else {
+      ready(next, turn.retryMicrophone ? turn.captureWarning : message);
+      if (turn.retryMicrophone) { retrySpeaker = turn.person; updateControls(); }
+    }
   }
 
   function clearPreview(turn) {
@@ -316,13 +321,14 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     }
   }
 
-  function completeTurn(warning = '') {
+  function completeTurn(warning = '', retryMicrophone = false) {
     const turn = active;
     if (!turn) return;
     clearPreview(turn);
     turn.draft = '';
     turn.done = true;
     turn.captureWarning = warning;
+    turn.retryMicrophone = retryMicrophone;
     active = null;
     finishing = false;
     if (!turn.parts.length) {
@@ -331,6 +337,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       if (previous) history.removeChild(previous.item);
       latest.replaceChildren(...(previous ? [previous.item] : []));
       ready(turn.person, warning || 'No speech was captured. Tap Take turn to try again.');
+      if (retryMicrophone) { retrySpeaker = turn.person; updateControls(); }
       speakers[turn.person].focus();
       return;
     }
@@ -363,6 +370,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       return;
     }
     stopVoice();
+    retrySpeaker = null;
     active = newTurn(person);
     updateControls();
     capture();

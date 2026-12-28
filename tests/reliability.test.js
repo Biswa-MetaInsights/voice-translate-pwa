@@ -8,6 +8,7 @@ import {OrderedTranslationQueue,requestTranslation,splitPhrases} from '../src/tr
 import {shouldRecover} from '../src/audio-health.js';
 import {LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,speechProviderOptions} from '../lib/speech-models.js';
 import {createPcmBuffer} from '../src/pcm-buffer.js';
+import {createPcmResampler,createTranscriptLedger} from '../src/listening-integrity.js';
 import {guessSourceLanguage} from '../src/source-language.js';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const twoPerson=readFileSync(new URL('../src/two-person-conversation.js',import.meta.url),'utf8')
@@ -18,7 +19,7 @@ function app(extra={}){
   document.getElementById('inputLang').value='fr-FR';document.getElementById('outputLang').value='en-US';
   const context=vm.createContext({document,navigator:{onLine:true,mediaDevices:{}},window:{addEventListener(){}},
     localStorage:{getItem(){return null},setItem(){}},setTimeout,clearTimeout,setInterval,clearInterval,queueMicrotask,console,AbortController,
-    createLiveText,OrderedTranslationQueue,requestTranslation:async()=>({translation:'Hello'}),splitPhrases,shouldRecover,speechProviderOptions,createPcmBuffer,guessSourceLanguage,LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,URLSearchParams,performance,...extra});
+    createLiveText,OrderedTranslationQueue,requestTranslation:async()=>({translation:'Hello'}),splitPhrases,shouldRecover,speechProviderOptions,createPcmBuffer,createPcmResampler,createTranscriptLedger,guessSourceLanguage,LIVE_TRANSCRIBE_MODEL,WHISPER_MODEL,URLSearchParams,performance,...extra});
   vm.runInContext(frontend,context);return {context,document,run:code=>vm.runInContext(code,context)};
 }
 
@@ -785,4 +786,76 @@ test('ended conversations offer a UTF-8 bullet summary download and clear it whe
   assert.equal(link.hidden, true);
   assert.equal(link.getAttribute('href'), null);
   assert.deepEqual(revoked, ['blob:summary']);
+});
+
+
+test('audio device startup errors are distinguished from denied permission',()=>{
+  const {run}=app();
+  for(const name of ['NotReadableError','TrackStartError','audio-capture']){
+    assert.equal(run("classifyMicrophoneFailure({name:"+JSON.stringify(name)+"})"),'device');
+  }
+  assert.equal(run("classifyMicrophoneFailure({name:'NotAllowedError',message:'Failed to start the audio device'})"),'device');
+  assert.equal(run("classifyMicrophoneFailure({name:'NotAllowedError',message:'Permission denied'})"),'permission');
+  assert.equal(run("classifyMicrophoneFailure({name:'NotFoundError'})"),'missing');
+  assert.equal(run("classifyMicrophoneFailure({name:'service-not-allowed'})"),'service');
+  assert.equal(run("classifyMicrophoneFailure({name:'NetworkError'})"),'');
+});
+
+test('busy microphone stops reconnect loop and supports manual retry without clearing text',async()=>{
+  const clock=fakeTimers();
+  const {run,document}=app({...clock,navigator:{onLine:true,mediaDevices:{getUserMedia(){}}},fetch:async()=>({ok:true,json:async()=>({token:'fixture'})})});
+  run("audioSourceMode='mic';committedTranscript='Earlier speech';createMicrophonePcmStream=async()=>{throw Object.assign(new Error('Failed to start the audio device'),{name:'NotReadableError'})};var attempt=beginListening()");
+  await run('attempt');await tick();
+  assert.match(document.getElementById('status').textContent,/temporarily unavailable.*another app or call/);
+  assert.equal(run('wantsListening||isListening||usingBrowserFallback'),false);
+  assert.equal(run('retryMicrophoneButton.hidden'),false);
+  assert.equal(run('diagnosticState.microphone'),'error');
+  assert.equal(run('diagnosticState.token'),'idle');
+  assert.equal(clock.timers.size,0);
+  assert.equal(run('committedTranscript'),'Earlier speech');
+  run('var retryCount=0;beginListening=()=>{retryCount++;retryMicrophoneButton.hidden=true};retryMicrophoneButton.onclick()');
+  assert.equal(run('retryCount'),1);
+});
+
+test('conversation microphone interruption retries same speaker without removing completed speech',async()=>{
+  const {run,document:doc}=app();
+  run('startListening=()=>{}'); // Stub audio startup; exercise the real conversation controls.
+  doc.getElementById('beginConversation').onclick();
+  const first=doc.getElementById('personOneTurn');
+  first.onclick();
+  run("conversation.addSpeech('Earlier phrase');reportMicrophoneFailure('device')");
+  await tick();await tick();
+  assert.equal(run('conversation.exportTurns()[0].source'),'Earlier phrase');
+  assert.match(first.textContent,/Retry microphone/);
+  assert.match(doc.getElementById('status').textContent,/temporarily unavailable/);
+  first.onclick();
+  assert.equal(run('conversation.sourceLanguage'),'en-US');
+  assert.equal(run('conversation.exportTurns()[0].source'),'Earlier phrase');
+  run("reportMicrophoneFailure('device')");
+  assert.match(first.textContent,/Retry microphone/);
+  assert.equal(run('conversation.exportTurns().length'),1);
+});
+
+test('fallback audio-capture error stops browser recognition rather than restarting it',()=>{
+  let instance;
+  class Recognition{constructor(){instance=this}start(){}stop(){this.stopped=true}}
+  const {run,document}=app({window:{addEventListener(){},SpeechRecognition:Recognition}});
+  run("audioSourceMode='mic';wantsListening=true;startBrowserFallback()");
+  instance.onerror({error:'audio-capture'});
+  assert.equal(instance.stopped,true);
+  assert.equal(run('wantsListening||usingBrowserFallback'),false);
+  assert.equal(run('retryMicrophoneButton.hidden'),false);
+  assert.match(document.getElementById('status').textContent,/temporarily unavailable/);
+});
+
+test('terminal microphone failure invalidates the old stream and releases capture without dropping interim words',async()=>{
+  const {run,context}=app();let stops=0,aborts=0;
+  context.ownedStream={getTracks:()=>[{stop(){stops++}}]};
+  context.ownedSpeech={abort(){aborts++}};
+  run("audioSourceMode='mic';wantsListening=isListening=true;mediaStream=ownedStream;speechController=ownedSpeech;committedTranscript='previous';interimTranscript='last words';var oldSession=transcriptionSession;reportMicrophoneFailure('device')");
+  await tick();
+  assert.equal(stops,1);assert.equal(aborts,1);
+  assert.equal(run('transcriptionSession===oldSession+1 && !wantsListening && !isListening && mediaStream===null'),true);
+  assert.equal(run('committedTranscript'),'previous last words');
+  assert.equal(run('retryMicrophoneButton.hidden'),false);
 });
