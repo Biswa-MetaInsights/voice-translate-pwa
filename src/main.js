@@ -91,6 +91,13 @@ const THEMES = [
 
 const mic=document.getElementById('mic');
 const statusEl=document.getElementById('status');
+const retryMicrophoneButton=document.createElement('button');
+retryMicrophoneButton.type='button';
+retryMicrophoneButton.className='btn';
+retryMicrophoneButton.textContent='Retry microphone';
+retryMicrophoneButton.hidden=true;
+retryMicrophoneButton.onclick=()=>{if(audioSourceMode==='mic'&&!wantsListening&&!isListening)beginListening()};
+document.getElementById('micStatusSlot').append(retryMicrophoneButton);
 const speechState=document.getElementById('speechState');
 const translationState=document.getElementById('translationState');
 const transcriptEl=document.getElementById('transcript');
@@ -161,13 +168,13 @@ function commitCapturedSpeech(text){
   }
 }
 
-function failConversationCapture(){
+function failConversationCapture(retryMicrophone=false){
   if(conversation.sourceLanguage&&!conversation.isFinishing){
     const warning=statusEl.textContent;
     clearTimeout(sessionLimitTimer);
     stopBrowserFallback();
     preserveInterimSpeech();
-    conversation.completeTurn(warning);
+    conversation.completeTurn(warning,retryMicrophone);
   }
 }
 
@@ -253,6 +260,7 @@ function setDiagnostic(key,value,error=''){
 }
 
 function resetDiagnostics(){
+  retryMicrophoneButton.hidden=true;
   diagnosticState={network:navigator.onLine?'ok':'error',token:'idle',microphone:'idle',realtime:'idle',fallback:'idle',error:''};
   renderDiagnostics();
 }
@@ -442,6 +450,7 @@ async function setAudioSource(next){
 }
 
 function renderAudioSource(){
+  retryMicrophoneButton.hidden=true;
   if(!micSourceBtn||!meetingSourceBtn||!sourceHint)return;
   for(const [mode,button] of [['mic',micSourceBtn],['meeting',meetingSourceBtn],['conversation',conversationSourceBtn]]){
     const selected=audioSourceMode===mode;
@@ -797,6 +806,39 @@ async function cleanupAudio({keepCapture=false}={}){
   if(owned.context){try{await owned.context.close()}catch{}}
 }
 
+// Device errors are not permission errors. Some browsers report a misleading
+// NotAllowedError when the OS cannot open the audio device.
+function classifyMicrophoneFailure(error){
+  const name=error?.name||'';
+  const message=String(error?.message||'').toLowerCase();
+  if(name==='NotReadableError'||name==='TrackStartError'||name==='audio-capture'||
+    /failed to start (the )?audio device|could not start (the )?(audio source|microphone)|device (is )?(busy|in use)|microphone (is )?in use|audio device (is )?unavailable/.test(message))return 'device';
+  if(name==='service-not-allowed')return 'service';
+  if(name==='NotAllowedError'||name==='SecurityError'||name==='PermissionDeniedError'||
+    name==='not-allowed'||/permission|not allowed/.test(message))return 'permission';
+  if(name==='NotFoundError'||/no microphone|requested device not found/.test(message))return 'missing';
+  return '';
+}
+
+function reportMicrophoneFailure(kind){
+  wantsListening=false;
+  clearTimeout(reconnectTimer);
+  clearTimeout(sessionLimitTimer);
+  stopBrowserFallback();
+  mic.classList.remove('listening');mic.textContent='🎤';mic.setAttribute('aria-pressed','false');
+  mic.setAttribute('aria-label','Retry microphone');
+  if(diagnosticState.token==='pending')setDiagnostic('token','idle');
+  if(diagnosticState.realtime==='pending')setDiagnostic('realtime','idle');
+  speechState.textContent=kind==='device'?'Microphone unavailable':kind==='permission'?'Microphone blocked':kind==='missing'?'No microphone':'Speech service unavailable';
+  statusEl.textContent=kind==='device'
+    ?'Microphone temporarily unavailable. It may be in use by another app or call. End any active call, then retry the microphone.'
+    :kind==='permission'?'Microphone permission is blocked. Allow microphone access in browser settings, then retry.'
+    :kind==='missing'?'No microphone was found. Connect a microphone, then retry.'
+    :'Browser speech recognition is unavailable. Retry the microphone.';
+  retryMicrophoneButton.hidden=audioSourceMode!=='mic';
+  failConversationCapture(true);
+}
+
 function browserSpeechSupported(){
   return Boolean(window.SpeechRecognition||window.webkitSpeechRecognition);
 }
@@ -845,13 +887,12 @@ function startBrowserFallback(){
     if(!current())return;
     if(turnDrain?.session===transcriptionSession){turnDrain.resolve(false);return}
     console.warn('Browser speech fallback error:',event.error);
-    if(event.error==='not-allowed'||event.error==='service-not-allowed'){
-      wantsListening=false;
-      usingBrowserFallback=false;
-      speechState.textContent='Microphone blocked';
-      statusEl.textContent='Microphone access is blocked. Allow microphone permission in your browser settings.';
-      mic.classList.remove('listening');mic.textContent='🎤';mic.setAttribute('aria-label','Start listening');
-      failConversationCapture();
+    const kind=classifyMicrophoneFailure({name:event.error,message:event.message});
+    if(kind){
+      setDiagnostic('fallback','error',event.error);
+      if(kind!=='service')setDiagnostic('microphone','error');
+      preserveInterimSpeech();
+      reportMicrophoneFailure(kind);
     }
   };
 
@@ -1035,36 +1076,23 @@ async function startListening(isReconnect=false){
     console.error('Speech session error:',error?.name||'Error');
     setDiagnostic(failureStage,'error',error?.message||'Unknown speech error');
 
-    const name=error?.name||'';
-    const message=String(error?.message||'').toLowerCase();
-    const permissionDenied =
-      failureStage==='microphone'&&(name==='NotAllowedError'||name==='SecurityError'||
-      message.includes('permission')||message.includes('not allowed'));
+    const micFailure=failureStage==='microphone'&&audioSourceMode!=='meeting'
+      ?classifyMicrophoneFailure(error):'';
 
-    const noMic =
-      failureStage==='microphone'&&(name==='NotFoundError'||message.includes('no microphone')||
-      message.includes('requested device not found'));
-
-    if(speechModel===LIVE_TRANSCRIBE_MODEL&&!receivedRealtimeEvent)preferWhisper=true;
+    if(speechModel===LIVE_TRANSCRIBE_MODEL&&!receivedRealtimeEvent&&failureStage!=='microphone')preferWhisper=true;
     preserveInterimSpeech();
-    await cleanupAudio({keepCapture:failureStage!=='microphone'&&!permissionDenied&&!noMic});
+    await cleanupAudio({keepCapture:failureStage!=='microphone'});
     if(sessionId!==transcriptionSession)return;
-    if(permissionDenied){
-      wantsListening=false;
-      clearTimeout(reconnectTimer);
-      mic.classList.remove('listening');mic.textContent='🎤';mic.setAttribute('aria-label','Start listening');mic.setAttribute('aria-pressed','false');
-      speechState.textContent='Microphone blocked';
-      statusEl.textContent='Microphone access is blocked. On iPhone, open this page in Safari and allow microphone access.';
-      failConversationCapture();
+    if(micFailure){
+      reportMicrophoneFailure(micFailure);
       return;
     }
-
-    if(noMic){
+    if(failureStage==='microphone'&&audioSourceMode==='meeting'&&classifyMicrophoneFailure(error)==='permission'){
       wantsListening=false;
-      mic.classList.remove('listening');mic.textContent='🎤';mic.setAttribute('aria-label','Start listening');mic.setAttribute('aria-pressed','false');
-      speechState.textContent='No microphone';
-      statusEl.textContent='No microphone was found on this device.';
-      failConversationCapture();
+      clearTimeout(reconnectTimer);clearTimeout(sessionLimitTimer);
+      mic.classList.remove('listening');mic.textContent='🎤';mic.setAttribute('aria-pressed','false');mic.setAttribute('aria-label','Start listening');
+      speechState.textContent='Meeting audio blocked';
+      statusEl.textContent='Meeting audio access was blocked. Tap to share audio again.';
       return;
     }
 
@@ -1073,6 +1101,7 @@ async function startListening(isReconnect=false){
 }
 
 async function stopListening(updateUi=true){
+  retryMicrophoneButton.hidden=true;
   micTiming=null;
   wantsListening=false;
   clearTimeout(reconnectTimer);clearTimeout(sessionLimitTimer);
@@ -1089,6 +1118,7 @@ async function stopListening(updateUi=true){
 }
 
 function beginListening(){
+  retryMicrophoneButton.hidden=true;
   micTiming=audioSourceMode==='mic'?{started:performance.now()}:null;
   if(liveVoiceEnabled||conversation.sourceLanguage){primeNaturalVoice();primeSpeechSynthesis()}
   wantsListening=true;
