@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { createMobileFetch } from './network.js';
+import { createAndroidMicrophoneCapture } from './microphone-access.js';
 import { sharedAudioFile, applySharedFile } from './share.js';
 import { createShareReceiver } from './share-receiver.js';
 import { prepareMobilePresentation, mobileIcon } from './presentation.js';
@@ -10,33 +11,12 @@ import './style.css';
 import { installMobilePrivacy } from './privacy.js';
 const share = registerPlugin('VoiceNoteShare');
 const microphoneAccess = registerPlugin('MicrophoneAccess');
-// Request the Android runtime permission only when capture was explicitly requested.
-// Capacitor's WebChromeClient still controls the subsequent WebView media grant.
 function installAndroidMicrophoneAccess() {
   if (Capacitor.getPlatform() !== 'android' || !navigator.mediaDevices?.getUserMedia) return;
-  const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-  let pendingPermission = null;
-  navigator.mediaDevices.getUserMedia = async constraints => {
-    if (!constraints?.audio) return capture(constraints);
-    if (!pendingPermission) {
-      pendingPermission = (async () => {
-        let state = await microphoneAccess.checkPermissions();
-        if (state.microphone === 'prompt' || state.microphone === 'prompt-with-rationale') {
-          state = await microphoneAccess.requestPermissions();
-        }
-        if (state.microphone !== 'granted') throw new DOMException('Android microphone permission not granted', 'NotAllowedError');
-      })().finally(() => { pendingPermission = null; });
-    }
-    await pendingPermission;
-    try { return await capture(constraints); }
-    catch (error) {
-      if (error?.name === 'NotAllowedError') {
-        const state = await microphoneAccess.checkPermissions();
-        if (state.microphone === 'granted') throw new DOMException('Audio device unavailable despite Android permission', 'NotReadableError');
-      }
-      throw error;
-    }
-  };
+  navigator.mediaDevices.getUserMedia = createAndroidMicrophoneCapture({
+    capture: navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices),
+    permission: microphoneAccess,
+  });
 }
 const originalFetch = window.fetch.bind(window);
 async function clearExpiredExports() {
