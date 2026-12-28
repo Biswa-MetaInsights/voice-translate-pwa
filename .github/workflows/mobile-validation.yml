@@ -115,8 +115,8 @@ jobs:
       - run: xcodebuild -project App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
         working-directory: mobile/ios
   live-pilot-adversarial:
-    # Only this first-party test branch may consume the pilot's AI budget.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/mobile-scoped-control-gateway'
+    # Only this first-party incident-fix branch may consume the pilot's AI budget.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/mobile-physical-device-release-gate'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
