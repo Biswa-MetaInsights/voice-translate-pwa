@@ -32,7 +32,7 @@ export function installMobilePrivacy() {
   const warm=()=>{if(navigator.onLine&&!document.hidden)mobileSpeechPreparation.prepare(preparedSpeechUrl(location.search));};
   document.addEventListener('pointerdown', event => {
     if(!event.isTrusted||!(acceptedInMemory||consentGranted()))return;
-    const control=event.target.closest?.('#mic, #personOneTurn, #personTwoTurn');
+    const control=event.target.closest?.('#mic, #retryMicrophone, #personOneTurn, #personTwoTurn');
     if(!control||control.disabled||control.classList.contains('listening')||control.getAttribute('aria-pressed')==='true')return;
     warm();
   },true);
@@ -42,7 +42,7 @@ export function installMobilePrivacy() {
   window.addEventListener('offline',()=>mobileSpeechPreparation.clear());
   let prompting = false;
   document.addEventListener('click', event => {
-    const control = event.target.closest?.('#mic, #beginConversation, #personOneTurn, #personTwoTurn, #continueConversation');
+    const control = event.target.closest?.('#mic, #retryMicrophone, #beginConversation, #personOneTurn, #personTwoTurn, #continueConversation');
     if(control&&(acceptedInMemory||consentGranted())&&['beginConversation','continueConversation'].includes(control.id)&&!control.disabled)warm();
     if (!control || (control.id === 'mic' && control.classList.contains('listening')) ||
       (['personOneTurn','personTwoTurn'].includes(control.id) && control.getAttribute('aria-pressed') === 'true') || acceptedInMemory || consentGranted()) return;
