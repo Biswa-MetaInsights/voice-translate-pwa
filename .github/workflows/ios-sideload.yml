@@ -1,0 +1,55 @@
+name: iOS device IPA (unsigned sideload candidate)
+on:
+  push:
+    branches: ['feat/ios-sideload-build']
+    paths: ['mobile/**', '.github/workflows/ios-sideload.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      MOBILE_BACKEND_ORIGIN: https://voicetranslator-mobile-pilot.vercel.app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: xcodebuild -version
+      - run: node mobile/scripts/install-shared.mjs
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: mobile
+      - run: npm test && npm run build && npm run sync
+        working-directory: mobile
+      - name: Compile physical device build
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          xcodebuild -project App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build-device CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Validate and package unsigned IPA
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          app=build-device/Build/Products/Release-iphoneos/App.app
+          test -d "$app"
+          test -d "$app/PlugIns/VoiceNoteShare.appex"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Info.plist")
+          xcrun lipo -archs "$app/$executable" | grep -w arm64
+          xcrun vtool -show-build "$app/$executable" | grep -E 'platform +IOS$'
+          test -s "$app/public/mobile-config.json"
+          node -e 'const c=require("./"+process.argv[1]);if(c.backend!==process.env.MOBILE_BACKEND_ORIGIN)process.exit(1)' "$app/public/mobile-config.json"
+          mkdir -p package/Payload output
+          ditto "$app" package/Payload/App.app
+          (cd package && zip -qry ../output/VoiceTranslator-unsigned.ipa Payload)
+          unzip -tq output/VoiceTranslator-unsigned.ipa
+          (cd output && shasum -a 256 VoiceTranslator-unsigned.ipa > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceTranslator-iOS-unsigned-sideload
+          path: mobile/ios/output/
+          if-no-files-found: error
+          retention-days: 90
