@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-const base='https://voicetranslator-mobile-pilot-l87ex83tm-metainsights.vercel.app';
+const base='https://voicetranslator-mobile-pilot.vercel.app';
+console.log('Testing the public backend configured in the default Android APK: '+base);
 const origin='https://localhost';
 const api=(route,options={})=>fetch(base+'/api/mobile/v1/'+route,{redirect:'error',signal:AbortSignal.timeout(45000),...options});
 const post=(route,body,headers={})=>api(route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});

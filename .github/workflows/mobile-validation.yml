@@ -19,6 +19,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   android:
+    needs: live-pilot-adversarial
+    if: always() && (needs.live-pilot-adversarial.result == 'success' || (github.event_name == 'pull_request' && needs.live-pilot-adversarial.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -79,7 +81,7 @@ jobs:
           working-directory: mobile/android
           script: bash ../scripts/run-android-simulator.sh
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: success() && needs.live-pilot-adversarial.result == 'success'
         with:
           name: android-validation-not-for-store
           path: |
@@ -115,8 +117,8 @@ jobs:
       - run: xcodebuild -project App/App.xcodeproj -scheme App -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
         working-directory: mobile/ios
   live-pilot-adversarial:
-    # Only this first-party test branch may consume the pilot's AI budget.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/mobile-scoped-control-gateway'
+    # Only reviewed first-party pilot builds may consume the live AI budget.
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/mobile-physical-device-release-gate') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.backend_origin == 'https://voicetranslator-mobile-pilot.vercel.app')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:

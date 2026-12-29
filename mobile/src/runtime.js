@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { createMobileFetch } from './network.js';
+import { createAndroidMicrophoneCapture } from './microphone-access.js';
 import { sharedAudioFile, applySharedFile } from './share.js';
 import { createShareReceiver } from './share-receiver.js';
 import { prepareMobilePresentation, mobileIcon } from './presentation.js';
@@ -9,6 +10,14 @@ import { expiredExports, exportMp3 } from './export.js';
 import './style.css';
 import { installMobilePrivacy } from './privacy.js';
 const share = registerPlugin('VoiceNoteShare');
+const microphoneAccess = registerPlugin('MicrophoneAccess');
+function installAndroidMicrophoneAccess() {
+  if (Capacitor.getPlatform() !== 'android' || !navigator.mediaDevices?.getUserMedia) return;
+  navigator.mediaDevices.getUserMedia = createAndroidMicrophoneCapture({
+    capture: navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices),
+    permission: microphoneAccess,
+  });
+}
 const originalFetch = window.fetch.bind(window);
 async function clearExpiredExports() {
   try {
@@ -79,7 +88,7 @@ function showMobileNetworkFailure({ status }) {
     ? 'The mobile service is temporarily unavailable (503). Please try again later.'
     : status === 429 ? 'The mobile service is busy (429). Please wait before retrying.'
     : status === 401 || status === 403 ? 'Mobile service access was denied. Contact support.'
-    : status === 0 ? 'Could not connect to the mobile service. Check your internet connection and try again.'
+    : status === 0 ? 'Could not reach the mobile service. Check your connection or retry; contact support if it persists.'
     : 'A mobile service request failed (' + status + '). Please try again.';
 }
 export async function initializeMobile() {
@@ -93,6 +102,7 @@ export async function initializeMobile() {
   // Mobile-specific controls only; the PWA source and behavior are not modified.
   document.querySelectorAll('a[href="/voice-note.html"]').forEach(a => a.removeAttribute('target'));
   document.querySelectorAll('.installLink, .installSteps, .installMore, .feedbackForm').forEach(e => e.hidden = true);
+  installAndroidMicrophoneAccess();
   prepareMobilePresentation();
   const nav = document.createElement('nav'); nav.className = 'mobile-tabs'; nav.setAttribute('aria-label', 'App sections');
   for (const [href, text, icon] of [['/', 'Speak', 'microphone'], ['/voice-note.html', 'Voice notes', 'note']]) {
