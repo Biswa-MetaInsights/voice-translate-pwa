@@ -1,6 +1,6 @@
 import { OrderedTranslationQueue, requestTranslation, splitPhrases } from './translation-client.js';
 
-export function setupTwoPersonConversation({ document, languages, status, capture, finishCapture, play, stopVoice, setCaptureActive, onExportChange, resetExport }) {
+export function setupTwoPersonConversation({ document, languages, status, capture, finishCapture, play, stopVoice, setCaptureActive, onExportChange, resetExport, lowLatency = () => false, onTranslationVisible = () => {} }) {
   const controls = document.getElementById('conversationControls');
   const setup = document.getElementById('conversationSetup');
   const history = document.getElementById('turnHistory');
@@ -173,7 +173,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     const note = addLine(item, null, 'turnNote');
     const turn = { person, source, target, item, originalLine, draftSourceLine, translatedLine,
       draftTranslationLine, note, parts: [], draft: '', draftTranslation: '', pending: 0, done: false,
-      previewStartedAt: 0, previewTimer: null, previewController: null, captureWarning: '' };
+      previewStartedAt: 0, previewTimer: null, previewController: null, previewRequested: '', lowLatency: lowLatency(), captureWarning: '' };
 
     turn.replay = addAction(item, 'Play translation', () => {
       void playTurn(turn, true);
@@ -202,7 +202,10 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       onPending: count => {
         turn.pending = count;
         renderTurn(turn);
-        if (!count) finishHandoff(turn);
+        if (!count) {
+          finishHandoff(turn);
+          if (turn.lowLatency) schedulePreview(turn);
+        }
         if (ended) onExportChange();
       }
     });
@@ -230,6 +233,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     updateLine(turn.draftSourceLine, turn.draft);
     updateLine(turn.translatedLine, translated);
     updateLine(turn.draftTranslationLine, preview);
+    if (preview || translated) onTranslationVisible();
     const message = turn.captureWarning || (hasFailure ? 'Some speech could not be translated.' : needsReview
       ? 'Check this translation. Part of the speech was unclear.' : preview ? 'Live preview' : turn.pending ? 'Translating…' : '');
     updateLine(turn.note, message);
@@ -265,6 +269,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     turn.previewController?.abort();
     turn.previewController = null;
     turn.draftTranslation = '';
+    turn.previewRequested = '';
   }
 
   function contextFor(turn) {
@@ -279,7 +284,16 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     turn.draft = text;
     if (!text) clearPreview(turn);
     renderTurn(turn);
-    if (!text || finishing || turn.pending || turn.previewTimer !== null) return;
+    schedulePreview(turn);
+  }
+
+  function schedulePreview(turn) {
+    if (active !== turn || !turn.draft || finishing || turn.pending || turn.previewTimer !== null) return;
+    // In low latency mode keep one request in flight, then catch up with the
+    // newest draft instead of cancelling each response as more words arrive.
+    if (turn.lowLatency && (turn.previewController || turn.previewRequested === turn.draft)) return;
+    const interval = turn.lowLatency ? 1200 : 1400;
+    const minimum = turn.lowLatency ? 40 : 220;
     turn.previewTimer = setTimeout(async () => {
       turn.previewTimer = null;
       if (active !== turn || !turn.draft || finishing || turn.pending) return;
@@ -287,6 +301,8 @@ export function setupTwoPersonConversation({ document, languages, status, captur
       const controller = new AbortController();
       turn.previewController = controller;
       turn.previewStartedAt = Date.now();
+      const snapshot = turn.draft;
+      turn.previewRequested = snapshot;
       const display = translation => {
         if (active === turn && turn.previewController === controller && !controller.signal.aborted) {
           turn.draftTranslation = translation;
@@ -294,16 +310,20 @@ export function setupTwoPersonConversation({ document, languages, status, captur
         }
       };
       try {
-        const result = await requestTranslation({ text: turn.draft.slice(-2400), sourceLanguage: turn.source.code,
-          targetLanguage: turn.target.code, quality: 'fast', context: contextFor(turn) },
+        const result = await requestTranslation({ text: snapshot.slice(-2400), sourceLanguage: turn.source.code,
+          targetLanguage: turn.target.code, quality: 'fast', context: contextFor(turn),
+          ...(turn.lowLatency ? { latencyMode: 'low' } : {}) },
         { signal: controller.signal, onProgress: display });
         display(result.translation);
       } catch {
         display('');
       } finally {
-        if (turn.previewController === controller) turn.previewController = null;
+        if (turn.previewController === controller) {
+          turn.previewController = null;
+          if (turn.lowLatency && snapshot !== turn.draft) schedulePreview(turn);
+        }
       }
-    }, Math.max(220, 1400 - (Date.now() - turn.previewStartedAt)));
+    }, Math.max(minimum, interval - (Date.now() - turn.previewStartedAt)));
   }
 
   function addSpeech(text) {
@@ -312,7 +332,8 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     clearPreview(turn);
     for (const chunk of splitPhrases(text)) {
       const payload = { text: chunk, sourceLanguage: turn.source.code, targetLanguage: turn.target.code,
-        quality: 'accurate', context: contextFor(turn) };
+        quality: turn.lowLatency ? 'fast' : 'accurate', context: contextFor(turn),
+        ...(turn.lowLatency ? { latencyMode: 'low' } : {}) };
       const part = { text: chunk };
       // Keep each phrase independently retryable, even when the queue backs up.
       part.job = { part, payload };
