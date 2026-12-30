@@ -1132,6 +1132,14 @@ async function startListening(isReconnect=false){
     await cleanupAudio({keepCapture:failureStage!=='microphone'});
     if(sessionId!==transcriptionSession)return;
     if(micFailure){
+      // A transient device startup failure can happen just after a call or
+      // output-route change. Try once after releasing the prior capture.
+      if(micFailure==='device'&&error?.captureStage==='device'&&
+        captureInterruptions<1&&wantsListening&&!document.hidden&&navigator.onLine){
+        captureInterruptions++;
+        scheduleReconnect();
+        return;
+      }
       reportMicrophoneFailure(micFailure);
       return;
     }
