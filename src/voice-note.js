@@ -7,7 +7,7 @@ const translatedAudio = el('translatedNoteAudio');
 const audioParts = el('noteAudioPart');
 const listenButton = el('playNoteTranslation');
 let audioURLs = [];
-let selectedFile = null, originalURL = '', controller = null, playbackController = null, generation = 0, selectedLanguage = '', translatedText = '';
+let selectedFile = null, originalURL = '', controller = null, playbackController = null, generation = 0, selectedLanguage = '', translatedText = '', reviewRequired = false;
 for (const [code, name] of Object.entries(VOICE_NOTE_LANGUAGES)) {
   for (const id of ['voiceNoteSource','voiceNoteTarget']) { const o = document.createElement('option'); o.value = code; o.textContent = name; el(id).append(o); }
 }
@@ -31,7 +31,9 @@ function resetPlayback() {
 }
 function invalidate() {
   generation++; controller?.abort(); controller = null; resetPlayback();
-  translatedText = ''; el('noteTranscript').textContent = ''; el('noteTranslation').textContent = ''; el('noteResults').hidden = true;
+  translatedText = ''; reviewRequired = false; el('noteTranscript').textContent = ''; el('noteTranslation').textContent = ''; el('noteResults').hidden = true;
+  el('translationHeading').textContent = 'Translation';
+  el('noteTranslationReview').hidden = true; el('noteTranslationReview').textContent = '';
   el('copyNoteTranslation').disabled = true;
   el('cancelNote').hidden = true; refresh();
 }
@@ -76,18 +78,25 @@ el('translateNote').addEventListener('click', async () => {
       onTranscript: text => { if (version === generation) { el('noteResults').hidden = false; el('noteTranscript').textContent = text; } },
     });
     if (version !== generation) return;
-    translatedText = result.translation; selectedLanguage = targetLanguage;
+    translatedText = result.translation; selectedLanguage = targetLanguage; reviewRequired = result.needsReview === true;
     el('noteResults').hidden = false; el('noteTranslation').textContent = translatedText;
-    el('translationHeading').textContent = `Translation · ${VOICE_NOTE_LANGUAGES[targetLanguage]}`;
-    el('copyNoteTranslation').disabled = false;
-    listenButton.hidden = false;
+    el('translationHeading').textContent = `${reviewRequired ? 'Draft translation' : 'Translation'} · ${VOICE_NOTE_LANGUAGES[targetLanguage]}`;
+    const review = el('noteTranslationReview');
+    review.hidden = !reviewRequired;
+    review.textContent = reviewRequired ? 'Some speech was unclear (section ' + result.reviewSections.join(', ') + '). This is an unverified draft. Check the original audio, especially names, dates, numbers and instructions.' : '';
+    el('copyNoteTranslation').disabled = reviewRequired;
+    listenButton.hidden = reviewRequired;
     el('resultTitle').focus();
-    status('Translation ready. Review the important details against the original voice note.');
+    status(reviewRequired ? 'Draft translation available. Review the unclear sections before relying on it.' : 'Translation ready. Review the important details against the original voice note.');
   } catch (error) {
-    if (version === generation) status(error.name === 'AbortError' ? 'Processing cancelled. You can try again.' : error.message);
+    if (version === generation) {
+      status(error.name === 'AbortError' ? 'Processing cancelled. You can try again.' : error.message);
+      if (!el('noteResults').hidden) el('noteTranslation').textContent = 'Translation unavailable. Your original transcript is preserved. Tap Translate voice note to retry.';
+    }
   } finally { if (version === generation) { controller = null; el('cancelNote').hidden = true; refresh(); } }
 });
 el('copyNoteTranslation').addEventListener('click', async () => {
+  if (reviewRequired || !translatedText) return;
   try { await navigator.clipboard.writeText(translatedText); status('Translation copied.'); }
   catch { status('Copy is unavailable here. Select and copy the translation text.'); }
 });
@@ -115,7 +124,7 @@ translatedAudio.addEventListener('ended', () => {
 });
 audioParts.addEventListener('change', () => { void playPart(Number(audioParts.value)); });
 listenButton.addEventListener('click', async () => {
-  if (!translatedText || playbackController || audioURLs.length) return;
+  if (reviewRequired || !translatedText || playbackController || audioURLs.length) return;
   const playback = new AbortController();
   playbackController = playback;
   listenButton.disabled = true;
