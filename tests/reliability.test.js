@@ -931,3 +931,47 @@ test('a transient physical capture failure retries once, then exposes manual rec
   assert.equal(run('retryMicrophoneButton.hidden'),false);
   assert.match(document.getElementById('status').textContent,/temporarily unavailable/);
 });
+
+
+test('low latency microphone preview starts promptly and known-source final uses fast translation',async()=>{
+  const clock=fakeTimers(), requests=[];
+  const {run,document}=app({...clock,requestTranslation:async job=>{requests.push(job);return {translation:'Hello'}}});
+  document.getElementById('lowLatencyMode').checked=true;
+  document.getElementById('lowLatencyMode').onchange();
+  run("input.value='fr-FR';output.value='en-US';scheduleTranslation('Bonjour')");
+  const timer=[...clock.timers.values()][0];
+  assert.equal(timer.ms,40);
+  timer.fn();await tick();
+  assert.equal(requests[0].sourceLanguage,'fr-FR');
+  assert.equal(requests[0].latencyMode,'low');
+  run("queueFinalTranslation('Bonjour')");
+  await tick();
+  assert.equal(requests[1].quality,'fast');
+  assert.equal(requests[1].latencyMode,'low');
+});
+
+test('low latency conversation does not cancel the first preview as the speaker continues',async()=>{
+  const clock=fakeTimers(), requests=[];
+  const {run,document}=app({...clock,requestTranslation:(job,{signal})=>new Promise(resolve=>requests.push({job,signal,resolve}))});
+  run("lowLatencyEnabled=true;startListening=async()=>{}");
+  await openTwoPersonMode({document});
+  document.getElementById('personOneTurn').onclick();
+  run("conversation.setDraft('Hello')");
+  const first=[...clock.timers.entries()].find(([,v])=>v.ms===40);
+  assert.ok(first);clock.timers.delete(first[0]);first[1].fn();await tick();
+  assert.equal(requests[0].job.sourceLanguage,'en-US');
+  assert.equal(requests[0].job.targetLanguage,'ar-AE');
+  assert.equal(requests[0].job.latencyMode,'low');
+  run("conversation.setDraft('Hello how are you')");
+  assert.equal(requests[0].signal.aborted,false);
+  assert.equal(requests.length,1);
+  requests[0].resolve({translation:'مرحبا'});await tick();
+  const next=[...clock.timers.entries()].find(([,v])=>v.ms<=1200);
+  assert.ok(next);clock.timers.delete(next[0]);next[1].fn();await tick();
+  assert.equal(requests[1].job.text,'Hello how are you');
+  run("conversation.setDraft('');conversation.addSpeech('Hello how are you')");
+  await tick();
+  assert.equal(requests[1].signal.aborted,true);
+  assert.equal(requests[2].job.quality,'fast');
+  requests[1].resolve({translation:'قديم'});requests[2].resolve({translation:'مرحبا كيف حالك'});await tick();
+});
