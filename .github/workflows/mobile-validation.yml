@@ -2,6 +2,14 @@ name: Mobile validation (manual, no deployment)
 on:
   pull_request:
     paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'lib/speech-models.js'
+      - 'api/transcription-token.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'index.html'
+      - 'api/translate.js'
       - 'mobile/**'
       - 'lib/mobile/**'
       - 'api/mobile/**'
@@ -76,6 +84,9 @@ jobs:
         with:
           api-level: 36
           arch: x86_64
+          # CI-only: avoid the deprecated indirect renderer and Vulkan color-buffer crashes.
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
           working-directory: mobile/android
           script: bash ../scripts/run-android-simulator.sh
       - uses: actions/upload-artifact@v4

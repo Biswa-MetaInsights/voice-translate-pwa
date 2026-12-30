@@ -144,8 +144,10 @@ let lastLiveVoiceSource='';
 let audioSourceMode='conversation';
 let speechController=null,healthTimer=null,healthStartedAt=0,lastAudioAt=0,lastVoiceAt=0,lastTranscriptAt=0,voiceMs=0;
 let speechRecoveryRunning=false;
+let captureRelease=null, captureInterruptions=0;
 let preferWhisper=false;
 let previewText='';
+let lowLatencyEnabled=false;
 const speechSegments=new Map();
 let turnDrain=null, switchingAudioSource=false;
 const conversation=setupTwoPersonConversation({
@@ -154,6 +156,7 @@ const conversation=setupTwoPersonConversation({
     if(speakText(text,{lang,replace,feedback}))return liveVoiceQueue;
   },
   stopVoice:cancelVoice,onExportChange:updateMp3Availability,resetExport:clearMp3Download,
+  lowLatency:()=>lowLatencyEnabled,onTranslationVisible:()=>markMicTiming('firstTranslatedText'),
   setCaptureActive:active=>{
     micSourceBtn.disabled=active;
     meetingSourceBtn.disabled=active||!navigator.mediaDevices?.getDisplayMedia;
@@ -281,6 +284,16 @@ let favorites=store.get('vt-favorites',['en-US','fr-FR']);
 let recents=store.get('vt-recents',['en-US','fr-FR']);
 let counts=store.get('vt-counts',{});
 liveVoiceEnabled=store.get('vt-live-voice',false);
+lowLatencyEnabled=store.get('vt-low-latency',false)===true;
+const latencyToggle=document.getElementById('lowLatencyMode');
+if(latencyToggle){
+  latencyToggle.checked=lowLatencyEnabled;
+  latencyToggle.onchange=()=>{
+    lowLatencyEnabled=Boolean(latencyToggle.checked);
+    store.set('vt-low-latency',lowLatencyEnabled);
+    if(translateTimer!==null){clearTimeout(translateTimer);translateTimer=null;scheduleTranslation(previewText)}
+  };
+}
 audioSourceMode='conversation';
 
 function language(code){return code==='auto'?AUTO_LANGUAGE:LANGUAGES.find(l=>l.code===code)||LANGUAGES[0]}
@@ -633,11 +646,12 @@ function scheduleTranslation(text){
   previewText=normalizeSpaces(text||'');
   if(!previewText||pendingTranslations||previewText===lastInterimText||translateTimer!==null||translateController)return;
   // Keep the first timer while words arrive and translate the newest snapshot.
-  const untilReady=Math.max(0,650-(Date.now()-lastPreviewAt));
+  // Prioritize the first readable preview; bound subsequent calls to leave room for final phrases.
+  const untilReady=Math.max(0,(lowLatencyEnabled?1200:650)-(Date.now()-lastPreviewAt));
   translateTimer=setTimeout(()=>{
     translateTimer=null;
     translateText(previewText);
-  },Math.max(100,untilReady));
+  },Math.max(lowLatencyEnabled?40:100,untilReady));
 }
 async function translateText(text){
   if(!text||text===lastInterimText||pendingTranslations||translateController)return;
@@ -646,7 +660,7 @@ async function translateText(text){
   const controller=new AbortController();translateController=controller;
   lastInterimText=text;lastPreviewAt=Date.now();
   try{
-    const data=await requestTranslation({text:text.slice(-2400),sourceLanguage:input.value,targetLanguage:output.value,quality:'fast',context:recentSourcePhrases},
+    const data=await requestTranslation({text:text.slice(-2400),sourceLanguage:input.value,targetLanguage:output.value,quality:'fast',context:recentSourcePhrases,...(lowLatencyEnabled?{latencyMode:'low'}:{})},
       {signal:controller.signal,onProgress:translation=>{
         if(epoch===translationEpoch&&seq===translateSequence&&!pendingTranslations){if(translation)markMicTiming('firstTranslatedText');translatedInterim=translation;showTranslatedText()}
       }});
@@ -667,7 +681,8 @@ function queueFinalTranslation(phrase,{speak=true}={}){
   lastInterimText='';
   for(const chunk of splitPhrases(text)){
     finalTranslations.push({text:chunk,sourceLanguage:input.value,targetLanguage:output.value,
-      quality:document.getElementById('translationQuality').value||'accurate',context:[...recentSourcePhrases],
+      quality:lowLatencyEnabled&&input.value!=='auto'?'fast':document.getElementById('translationQuality').value||'accurate',
+      ...(lowLatencyEnabled?{latencyMode:'low'}:{}),context:[...recentSourcePhrases],
       sourceLanguageVersion,capturedAt:performance.now(),voiceGeneration:speak?liveVoiceGeneration:-1});
     recentSourcePhrases=[...recentSourcePhrases,chunk].slice(-3);
   }
@@ -733,7 +748,7 @@ async function createMicrophonePcmStream(sessionId,onFirstFrame){
     }
     mediaStream=stream;
   };
-  const mediaTask=requestMedia();
+  const mediaTask=requestMedia().catch(error=>{throw captureError(error,'device')});
   let captureContext,useWorklet;
   try{
     // Keep meeting capture's media picker ahead of audio setup.
@@ -753,9 +768,13 @@ async function createMicrophonePcmStream(sessionId,onFirstFrame){
     acceptingStream=false;
     // Audio setup can fail before the browser resolves its permission prompt.
     void mediaTask.catch(()=>{});
-    throw error;
+    throw error?.captureStage?error:captureError(error,'engine');
   }
   if(!captureIsCurrent())throw new DOMException('Capture cancelled','AbortError');
+  if(!mediaStream?.getAudioTracks().some(track=>track.readyState!=='ended')){
+    throw captureError(Object.assign(new Error('Audio input ended before capture started'),{name:'NotReadableError'}),'device');
+  }
+  try{
   sourceNode=captureContext.createMediaStreamSource(mediaStream);
   processorNode=useWorklet?new AudioWorkletNode(captureContext,'pcm-capture'):captureContext.createScriptProcessor(1024,1,1);
   muteNode=captureContext.createGain();muteNode.gain.value=0;
@@ -788,12 +807,22 @@ async function createMicrophonePcmStream(sessionId,onFirstFrame){
     if(!wantsListening||microphoneBuffer!==buffer||conversation.isFinishing)return;
     if(audioSourceMode!=='meeting'){
       setDiagnostic('microphone','error','Audio input ended');
-      reportMicrophoneFailure('device');
+      if(captureInterruptions<1){
+        captureInterruptions++;
+        if(conversation.sourceLanguage)diagnosticState.audioGap=true;
+        void recoverSpeech(true);
+      }else reportMicrophoneFailure('device');
     }else if(isListening)recoverSpeech(true);
     else void cleanupAudio();
   },{once:true}));
   sourceNode.connect(processorNode);processorNode.connect(muteNode);muteNode.connect(captureContext.destination);
   return buffer;
+  }catch(error){throw captureError(error,'engine')}
+}
+
+function captureError(error,stage){
+  if(error?.name==='AbortError')return error;
+  return Object.assign(new Error(error?.message||'Audio capture failed'),{name:error?.name||'Error',captureStage:stage});
 }
 
 async function cleanupAudio({keepCapture=false}={}){
@@ -805,20 +834,27 @@ async function cleanupAudio({keepCapture=false}={}){
   microphoneBuffer?.disconnect();
   speech?.abort();
   if(keepCapture&&microphoneBuffer&&audioContext?.state==='running'&&
-    mediaStream.getAudioTracks().some(track=>track.readyState==='live'))return;
+    mediaStream?.getAudioTracks().some(track=>track.readyState==='live'))return;
   const owned={processor:processorNode,source:sourceNode,mute:muteNode,stream:mediaStream,context:audioContext};
   processorNode=sourceNode=muteNode=microphoneBuffer=mediaStream=audioContext=null;
-  if(owned.processor?.port){owned.processor.port.onmessage=null;owned.processor.port.close()}
+  if(owned.processor?.port){try{owned.processor.port.onmessage=null;owned.processor.port.close()}catch{}}
   if(owned.processor){owned.processor.onaudioprocess=null;try{owned.processor.disconnect()}catch{}}
   if(owned.source){try{owned.source.disconnect()}catch{}}
   if(owned.mute){try{owned.mute.disconnect()}catch{}}
-  if(owned.stream)owned.stream.getTracks().forEach(t=>t.stop());
-  if(owned.context){try{await owned.context.close()}catch{}}
+  if(owned.stream)owned.stream.getTracks().forEach(t=>{try{t.stop()}catch{}});
+  if(owned.context){
+    // Stop tracks immediately but do not open a new audio engine before the old one closes.
+    const release=(async()=>{try{if(owned.context.state!=='closed')await owned.context.close()}catch{}})();
+    captureRelease=release;
+    await release;
+    if(captureRelease===release)captureRelease=null;
+  }else if(captureRelease)await captureRelease;
 }
 
 // Device errors are not permission errors. Some browsers report a misleading
 // NotAllowedError when the OS cannot open the audio device.
 function classifyMicrophoneFailure(error){
+  if(error?.captureStage==='engine'&&error?.name!=='AbortError')return 'engine';
   const name=error?.name||'';
   const message=String(error?.message||'').toLowerCase();
   if(name==='NotReadableError'||name==='TrackStartError'||name==='audio-capture'||
@@ -843,11 +879,12 @@ function reportMicrophoneFailure(kind){
   mic.setAttribute('aria-label','Retry microphone');
   if(diagnosticState.token==='pending')setDiagnostic('token','idle');
   if(diagnosticState.realtime==='pending')setDiagnostic('realtime','idle');
-  speechState.textContent=kind==='device'?'Microphone unavailable':kind==='permission'?'Microphone blocked':kind==='missing'?'No microphone':'Speech service unavailable';
+  speechState.textContent=kind==='device'?'Microphone unavailable':kind==='permission'?'Microphone blocked':kind==='missing'?'No microphone':kind==='engine'?'Audio engine unavailable':'Speech service unavailable';
   statusEl.textContent=kind==='device'
-    ?'Microphone temporarily unavailable. It may be in use by another app or call. End any active call, then retry the microphone.'
+    ?'Microphone temporarily unavailable. Audio input could not start or was interrupted. Retry the microphone. If another app or call is using it, close that first.'
     :kind==='permission'?(document.body?.dataset?.mobileScreen?'Microphone permission is blocked. Allow microphone access in device settings, then retry.':'Microphone permission is blocked. Allow microphone access in browser settings, then retry.')
     :kind==='missing'?'No microphone was found. Connect a microphone, then retry.'
+    :kind==='engine'?'Audio processing could not start. Retry the microphone. If this continues, reopen the app.'
     :'Browser speech recognition is unavailable. Retry the microphone.';
   retryMicrophoneButton.hidden=audioSourceMode!=='mic';
   failConversationCapture(true);
@@ -994,6 +1031,10 @@ async function startListening(isReconnect=false){
   let receivedRealtimeEvent=false;
   const completedSegments=createTranscriptLedger();
   try{
+    // Only wait when a previous audio engine is actually closing; normal startup
+    // must keep getUserMedia inside the original user gesture.
+    if(captureRelease)await captureRelease;
+    if(!wantsListening||sessionId!==transcriptionSession)return;
     const sessionController=new AbortController();speechController=sessionController;
     setDiagnostic('microphone','pending');
     // Prompt for capture from the tap, while the service token loads in parallel.
@@ -1105,6 +1146,14 @@ async function startListening(isReconnect=false){
     await cleanupAudio({keepCapture:failureStage!=='microphone'});
     if(sessionId!==transcriptionSession)return;
     if(micFailure){
+      // A transient device startup failure can happen just after a call or
+      // output-route change. Try once after releasing the prior capture.
+      if(micFailure==='device'&&error?.captureStage==='device'&&
+        captureInterruptions<1&&wantsListening&&!document.hidden&&navigator.onLine){
+        captureInterruptions++;
+        scheduleReconnect();
+        return;
+      }
       reportMicrophoneFailure(micFailure);
       return;
     }
@@ -1140,6 +1189,7 @@ async function stopListening(updateUi=true){
 
 function beginListening(){
   retryMicrophoneButton.hidden=true;
+  captureInterruptions=0;
   micTiming={started:performance.now()};
   if(liveVoiceEnabled||conversation.sourceLanguage){primeNaturalVoice();primeSpeechSynthesis()}
   wantsListening=true;
