@@ -8,6 +8,8 @@ on:
       - 'api/transcription-token.js'
       - 'package.json'
       - 'package-lock.json'
+      - 'index.html'
+      - 'api/translate.js'
       - 'mobile/**'
       - 'lib/mobile/**'
       - 'api/mobile/**'
