@@ -138,14 +138,14 @@ import AVFoundation
         operation = Task { [weak self] in
             do {
                 let api = try VoiceNoteAPI()
-                let (original, translated) = try await api.translate(audio, source: source, target: target)
+                let (original, translated, needsReview) = try await api.translate(audio, source: source, target: target)
                 try Task.checkCancellation()
                 guard let self, self.generation == version else { return }
-                self.translated = translated
-                self.result.isHidden = false; self.listenButton.isHidden = false
-                self.result.text = "Translation\n\n\(translated)\n\nOriginal words\n\n\(original)"
-                self.status.text = "Check names, numbers, dates and instructions against the original. Speech recognition can miss details."
-                self.listenButton.isEnabled = true; self.operation = nil; self.showBusy(false)
+                self.translated = needsReview ? "" : translated
+                self.result.isHidden = false; self.listenButton.isHidden = needsReview
+                self.result.text = (needsReview ? "Unverified draft translation — check unclear speech" : "Translation") + "\n\n\(translated)\n\nOriginal words\n\n\(original)"
+                self.status.text = needsReview ? "Some speech was unclear. Review this draft against the original audio before relying on it." : "Check names, numbers, dates and instructions against the original. Speech recognition can miss details."
+                self.listenButton.isEnabled = !needsReview; self.operation = nil; self.showBusy(false)
                 self.contentScroll.scrollRectToVisible(self.result.convert(self.result.bounds, to: self.contentScroll), animated: !UIAccessibility.isReduceMotionEnabled)
             } catch {
                 guard let self, self.generation == version, !Task.isCancelled else { return }
