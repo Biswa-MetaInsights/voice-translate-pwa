@@ -2,6 +2,12 @@ name: Mobile validation (manual, no deployment)
 on:
   pull_request:
     paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'lib/speech-models.js'
+      - 'api/transcription-token.js'
+      - 'package.json'
+      - 'package-lock.json'
       - 'mobile/**'
       - 'lib/mobile/**'
       - 'api/mobile/**'
