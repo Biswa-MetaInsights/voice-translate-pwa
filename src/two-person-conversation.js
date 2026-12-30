@@ -233,7 +233,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     updateLine(turn.draftSourceLine, turn.draft);
     updateLine(turn.translatedLine, translated);
     updateLine(turn.draftTranslationLine, preview);
-    if (preview || translated) onTranslationVisible();
+    if ((preview || translated) && (active === turn || handoff === turn) && (preview || turn.parts.some(part => part.translation))) onTranslationVisible();
     const message = turn.captureWarning || (hasFailure ? 'Some speech could not be translated.' : needsReview
       ? 'Check this translation. Part of the speech was unclear.' : preview ? 'Live preview' : turn.pending ? 'Translating…' : '');
     updateLine(turn.note, message);
