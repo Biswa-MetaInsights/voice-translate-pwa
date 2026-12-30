@@ -859,3 +859,57 @@ test('terminal microphone failure invalidates the old stream and releases captur
   assert.equal(run('committedTranscript'),'previous last words');
   assert.equal(run('retryMicrophoneButton.hidden'),false);
 });
+
+
+test('audio engine errors must not be reported as a microphone held by another app',async()=>{
+  const {run,document}=app();
+  assert.equal(run("classifyMicrophoneFailure(captureError({name:'NotReadableError',message:'Audio engine failed'},'engine'))"),'engine');
+  assert.equal(run("classifyMicrophoneFailure(captureError({name:'NotReadableError'},'device'))"),'device');
+  run("audioSourceMode='mic';reportMicrophoneFailure('engine')");
+  assert.match(document.getElementById('status').textContent,/Audio processing could not start/);
+  assert.doesNotMatch(document.getElementById('status').textContent,/another app or call/);
+});
+
+test('immediate retry waits for the previous audio engine to close and cancels stale startup',async()=>{
+  let finishClose,captures=0;
+  const clock=fakeTimers();
+  const {run,context}=app({...clock,navigator:{onLine:true,mediaDevices:{getUserMedia(){}}}});
+  context.oldContext={close:()=>new Promise(resolve=>{finishClose=resolve})};
+  context.capture=()=>{captures++;return new Promise(()=>{})};
+  run("audioSourceMode='mic';audioContext=oldContext;createMicrophonePcmStream=capture;reportMicrophoneFailure('device');var retry=beginListening()");
+  await tick();
+  assert.equal(captures,0);
+  run("var stopping=stopListening(false)");
+  finishClose();
+  await run('retry');await run('stopping');
+  assert.equal(captures,0);
+  assert.equal(run('captureRelease'),null);
+  assert.equal(run('wantsListening||isListening'),false);
+});
+
+test('release continues when an audio worklet port throws during cleanup',async()=>{
+  const {run,context}=app();
+  let stopped=0,closed=0;
+  context.oldProcessor={port:{close(){throw new Error('Already closed')}},disconnect(){}};
+  context.oldStream={getTracks:()=>[{stop(){stopped++}}]};
+  context.oldContext={close:async()=>{closed++}};
+  run('processorNode=oldProcessor;mediaStream=oldStream;audioContext=oldContext');
+  await run('cleanupAudio()');
+  assert.equal(stopped,1);
+  assert.equal(closed,1);
+  assert.equal(run('captureRelease'),null);
+});
+
+test('a microphone track ending before startup is classified as a device error',async()=>{
+  const track={readyState:'ended',stop(){}};
+  const stream={getTracks:()=>[track],getAudioTracks:()=>[track]};
+  class AudioContext{
+    state='running';sampleRate=24000;
+    createMediaStreamSource(){assert.fail('Must not attach ended track')}
+    async close(){}
+  }
+  const {run}=app({window:{addEventListener(){},AudioContext},navigator:{onLine:true,mediaDevices:{getUserMedia:async()=>stream}}});
+  run("audioSourceMode='mic';wantsListening=true");
+  await assert.rejects(run('createMicrophonePcmStream(transcriptionSession)'),{name:'NotReadableError',captureStage:'device'});
+  await run('cleanupAudio()');
+});
