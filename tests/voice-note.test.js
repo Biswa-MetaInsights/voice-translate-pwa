@@ -61,10 +61,29 @@ test('voice note uses existing translation service and retains dates/times suppl
   const result=await translateVoiceNote(new Blob([ogg()]),{consent:true,fetchImpl,onTranscript:t=>original=t});
   assert.match(result.translation,/Friday at 10:30/);assert.match(original,/الجمعة/);assert.deepEqual(calls,['/api/transcribe-audio','/api/translate']);
 });
-test('selected file is not sent without agreement; ambiguous meaning is not presented as a translation', async () => {
+test('selected file is not sent without agreement; uncertain text is explicitly marked as a draft', async () => {
   let calls=0;const file=new Blob([ogg()]);
   await assert.rejects(translateVoiceNote(file,{fetchImpl:async()=>{calls++;}}),/Confirm/);assert.equal(calls,0);
-  await assert.rejects(translateVoiceNote(file,{consent:true,fetchImpl:async()=>Response.json({text:'unclear phrase'}),translate:async()=>({translation:'invented',needsReview:true})}),/meaning was unclear/);
+  const draft=await translateVoiceNote(file,{consent:true,fetchImpl:async()=>Response.json({text:'unclear phrase'}),translate:async()=>({translation:'Possible meaning [unclear]',needsReview:true})});
+  assert.equal(draft.translation,'Possible meaning [unclear]');assert.equal(draft.needsReview,true);assert.deepEqual(draft.reviewSections,[1]);
+});
+test('Malayalam imported speech with disfluencies yields English draft rather than blank result', async () => {
+  const transcript='ആ, ഞാൻ ഇന്ന് ഷെഡ്യൂൾ ഇട്ടിട്ടുണ്ട്. നമുക്ക് ഇപ്പോൾ ഒരു ഉദാഹരണം പറയാം. തൃശൂർ ഉണ്ട്, അല്ലെങ്കിൽ മുന്നാർ. ആ ഷെഡ്യൂൾ ഇട്ട് കഴിഞ്ഞിട്ട് നമുക്ക് അപ്ലൈ ചെയ്യാം.';
+  let original='';
+  const result=await translateVoiceNote(new Blob([ogg()]),{sourceLanguage:'ml-IN',targetLanguage:'en-US',consent:true,onTranscript:t=>original=t,fetchImpl:async()=>Response.json({text:transcript}),translate:async p=>{
+    assert.equal(p.sourceLanguage,'ml-IN');assert.equal(p.targetLanguage,'en-US');assert.equal(p.text,transcript);
+    return {translation:'I made a schedule today. For example, there is Thrissur, or Munnar. After scheduling, we can apply [unclear].',needsReview:true};
+  }});
+  assert.equal(original,transcript);assert.match(result.translation,/Thrissur/);assert.equal(result.needsReview,true);
+});
+test('one uncertain chunk preserves all translated chunks and identifies review section', async () => {
+  const transcript='വെള്ളിയാഴ്ച രാവിലെ പത്ത് മണിക്ക്. '.repeat(180);
+  let count=0;
+  const result=await translateVoiceNote(new Blob([ogg()]),{sourceLanguage:'ml-IN',targetLanguage:'en-US',consent:true,fetchImpl:async()=>Response.json({text:transcript}),translate:async()=>({translation:'Section '+(++count),needsReview:count===2})});
+  assert.ok(count>2);assert.equal(result.translation.split('\n\n').length,count);assert.deepEqual(result.reviewSections,[2]);
+});
+test('blank model result remains a genuine error even if marked for review', async () => {
+  await assert.rejects(translateVoiceNote(new Blob([ogg()]),{consent:true,fetchImpl:async()=>Response.json({text:'sample speech'}),translate:async()=>({translation:' ',needsReview:true})}),/No translation was returned/);
 });
 test('cancelling after transcription prevents the subsequent translation call', async () => {
   const c=new AbortController();let translated=false;
