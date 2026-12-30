@@ -147,6 +147,7 @@ let speechRecoveryRunning=false;
 let captureRelease=null, captureInterruptions=0;
 let preferWhisper=false;
 let previewText='';
+let lowLatencyEnabled=false;
 const speechSegments=new Map();
 let turnDrain=null, switchingAudioSource=false;
 const conversation=setupTwoPersonConversation({
@@ -155,6 +156,7 @@ const conversation=setupTwoPersonConversation({
     if(speakText(text,{lang,replace,feedback}))return liveVoiceQueue;
   },
   stopVoice:cancelVoice,onExportChange:updateMp3Availability,resetExport:clearMp3Download,
+  lowLatency:()=>lowLatencyEnabled,onTranslationVisible:()=>markMicTiming('firstTranslatedText'),
   setCaptureActive:active=>{
     micSourceBtn.disabled=active;
     meetingSourceBtn.disabled=active||!navigator.mediaDevices?.getDisplayMedia;
@@ -282,6 +284,16 @@ let favorites=store.get('vt-favorites',['en-US','fr-FR']);
 let recents=store.get('vt-recents',['en-US','fr-FR']);
 let counts=store.get('vt-counts',{});
 liveVoiceEnabled=store.get('vt-live-voice',false);
+lowLatencyEnabled=store.get('vt-low-latency',false)===true;
+const latencyToggle=document.getElementById('lowLatencyMode');
+if(latencyToggle){
+  latencyToggle.checked=lowLatencyEnabled;
+  latencyToggle.onchange=()=>{
+    lowLatencyEnabled=Boolean(latencyToggle.checked);
+    store.set('vt-low-latency',lowLatencyEnabled);
+    if(translateTimer!==null){clearTimeout(translateTimer);translateTimer=null;scheduleTranslation(previewText)}
+  };
+}
 audioSourceMode='conversation';
 
 function language(code){return code==='auto'?AUTO_LANGUAGE:LANGUAGES.find(l=>l.code===code)||LANGUAGES[0]}
@@ -634,11 +646,12 @@ function scheduleTranslation(text){
   previewText=normalizeSpaces(text||'');
   if(!previewText||pendingTranslations||previewText===lastInterimText||translateTimer!==null||translateController)return;
   // Keep the first timer while words arrive and translate the newest snapshot.
-  const untilReady=Math.max(0,650-(Date.now()-lastPreviewAt));
+  // Prioritize the first readable preview; bound subsequent calls to leave room for final phrases.
+  const untilReady=Math.max(0,(lowLatencyEnabled?1200:650)-(Date.now()-lastPreviewAt));
   translateTimer=setTimeout(()=>{
     translateTimer=null;
     translateText(previewText);
-  },Math.max(100,untilReady));
+  },Math.max(lowLatencyEnabled?40:100,untilReady));
 }
 async function translateText(text){
   if(!text||text===lastInterimText||pendingTranslations||translateController)return;
@@ -647,7 +660,7 @@ async function translateText(text){
   const controller=new AbortController();translateController=controller;
   lastInterimText=text;lastPreviewAt=Date.now();
   try{
-    const data=await requestTranslation({text:text.slice(-2400),sourceLanguage:input.value,targetLanguage:output.value,quality:'fast',context:recentSourcePhrases},
+    const data=await requestTranslation({text:text.slice(-2400),sourceLanguage:input.value,targetLanguage:output.value,quality:'fast',context:recentSourcePhrases,...(lowLatencyEnabled?{latencyMode:'low'}:{})},
       {signal:controller.signal,onProgress:translation=>{
         if(epoch===translationEpoch&&seq===translateSequence&&!pendingTranslations){if(translation)markMicTiming('firstTranslatedText');translatedInterim=translation;showTranslatedText()}
       }});
@@ -668,7 +681,8 @@ function queueFinalTranslation(phrase,{speak=true}={}){
   lastInterimText='';
   for(const chunk of splitPhrases(text)){
     finalTranslations.push({text:chunk,sourceLanguage:input.value,targetLanguage:output.value,
-      quality:document.getElementById('translationQuality').value||'accurate',context:[...recentSourcePhrases],
+      quality:lowLatencyEnabled&&input.value!=='auto'?'fast':document.getElementById('translationQuality').value||'accurate',
+      ...(lowLatencyEnabled?{latencyMode:'low'}:{}),context:[...recentSourcePhrases],
       sourceLanguageVersion,capturedAt:performance.now(),voiceGeneration:speak?liveVoiceGeneration:-1});
     recentSourcePhrases=[...recentSourcePhrases,chunk].slice(-3);
   }
