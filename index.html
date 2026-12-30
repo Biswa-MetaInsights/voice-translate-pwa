@@ -200,6 +200,10 @@
         <button class="sourceBtn" id="micSourceBtn" type="button" aria-pressed="false">Microphone</button>
         <button class="sourceBtn" id="meetingSourceBtn" type="button" aria-pressed="false">Meeting Audio</button>
       </div>
+      <div class="latencyOption" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px;padding:8px 10px;border:1px solid var(--line);border-radius:12px">
+        <label style="display:flex;align-items:center;gap:8px;font-weight:700"><input type="checkbox" id="lowLatencyMode" aria-describedby="latencyModeHint"> Low Latency</label>
+        <span id="latencyModeHint" class="sourceHint" style="margin:0">Faster text and translations; use standard mode for maximum accuracy.</span>
+      </div>
       <div class="languageRow" id="singleLanguageRow">
         <button class="langBtn" id="inputPicker"><span class="flag" id="inputFlag">🌐</span><span class="langMeta"><span class="langLabel">FROM</span><span class="langName" id="inputName">Auto-detect</span></span></button>
         <button class="swap" id="swap" aria-label="Swap languages">⇄</button>
