@@ -913,3 +913,21 @@ test('a microphone track ending before startup is classified as a device error',
   await assert.rejects(run('createMicrophonePcmStream(transcriptionSession)'),{name:'NotReadableError',captureStage:'device'});
   await run('cleanupAudio()');
 });
+
+
+test('a transient physical capture failure retries once, then exposes manual recovery',async()=>{
+  const clock=fakeTimers();let captures=0;
+  const {run,context,document}=app({...clock,navigator:{onLine:true,mediaDevices:{getUserMedia(){}}},fetch:async()=>({ok:true,json:async()=>({token:'fixture'})})});
+  context.capture=async()=>{captures++;throw Object.assign(new Error('Audio input interrupted'),{name:'NotReadableError',captureStage:'device'})};
+  run("audioSourceMode='mic';createMicrophonePcmStream=capture;var attempt=beginListening()");
+  await run('attempt');await tick();
+  assert.equal(captures,1);
+  assert.equal(run('wantsListening'),true);
+  const retry=[...clock.timers.values()].find(x=>x.ms===300);
+  assert.ok(retry);
+  retry.fn();await tick();
+  assert.equal(captures,2);
+  assert.equal(run('wantsListening||isListening'),false);
+  assert.equal(run('retryMicrophoneButton.hidden'),false);
+  assert.match(document.getElementById('status').textContent,/temporarily unavailable/);
+});
