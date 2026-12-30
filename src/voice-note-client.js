@@ -21,12 +21,15 @@ export async function translateVoiceNote(file, { sourceLanguage = 'ar-SA', targe
   signal?.throwIfAborted(); onTranscript(result.text);
   onStage('Translating the voice note…');
   const translations = [];
+  const reviewSections = [];
   for (const text of splitPhrases(result.text, 2400)) {
     signal?.throwIfAborted();
     const translated = await translate({ text, sourceLanguage, targetLanguage, quality: 'accurate', context: [] }, { signal, fetchImpl });
-    if (translated.needsReview === true || typeof translated.translation !== 'string' || !translated.translation.trim()) throw new Error('The meaning was unclear. Review the original transcript and try a clearer note.');
+    signal?.throwIfAborted();
+    if (typeof translated.translation !== 'string' || !translated.translation.trim()) throw new Error('No translation was returned. The original transcript is available; please retry.');
+    if (translated.needsReview === true) reviewSections.push(translations.length + 1);
     translations.push(translated.translation.trim());
   }
   signal?.throwIfAborted();
-  return { transcript: result.text, translation: translations.join('\n\n'), targetLanguage };
+  return { transcript: result.text, translation: translations.join('\n\n'), targetLanguage, needsReview: reviewSections.length > 0, reviewSections };
 }
