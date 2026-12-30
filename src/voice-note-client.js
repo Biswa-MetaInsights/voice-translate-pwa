@@ -24,7 +24,7 @@ export async function translateVoiceNote(file, { sourceLanguage = 'ar-SA', targe
   const reviewSections = [];
   for (const text of splitPhrases(result.text, 2400)) {
     signal?.throwIfAborted();
-    const translated = await translate({ text, sourceLanguage, targetLanguage, quality: 'accurate', context: [] }, { signal, fetchImpl });
+    const translated = await translate({ text, sourceLanguage, targetLanguage, quality: 'accurate', context: [], voiceNote: true }, { signal, fetchImpl });
     signal?.throwIfAborted();
     if (typeof translated.translation !== 'string' || !translated.translation.trim()) throw new Error('No translation was returned. The original transcript is available; please retry.');
     if (translated.needsReview === true) reviewSections.push(translations.length + 1);
