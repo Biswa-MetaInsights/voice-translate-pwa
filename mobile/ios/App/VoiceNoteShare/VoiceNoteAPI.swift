@@ -68,7 +68,7 @@ struct VoiceNoteAPI {
         try Task.checkCancellation()
         return data
     }
-    func translate(_ audio: Data, source: String, target: String) async throws -> (String, String) {
+    func translate(_ audio: Data, source: String, target: String) async throws -> (String, String, Bool) {
         let supported = ["ar-SA", "ar-AE", "ar-EG", "ar-MA", "en-US", "fr-FR", "nl-NL", "de-DE", "hi-IN", "ml-IN", "ta-IN"]
         guard supported.contains(source), supported.contains(target) else { throw VoiceNoteError.configuration }
         let data = try await post("transcribe-audio", body: audio, type: Self.mime(audio), source: source)
@@ -76,10 +76,11 @@ struct VoiceNoteAPI {
               let text = payload["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               text.utf16.count <= 12_000 else { throw VoiceNoteError.unclear }
         var translated: [String] = []
+        var needsReview = false
         for phrase in Self.phrases(text) {
             try Task.checkCancellation()
             let request = try JSONSerialization.data(withJSONObject: ["text": phrase, "sourceLanguage": source,
-                "targetLanguage": target, "quality": "accurate", "context": [], "stream": true] as [String: Any])
+                "targetLanguage": target, "quality": "accurate", "context": [], "stream": true, "voiceNote": true] as [String: Any])
             let response = try await post("translate", body: request)
             var result: [String: Any]?
             for line in response.split(separator: 10) {
@@ -87,12 +88,12 @@ struct VoiceNoteAPI {
                 if event["type"] as? String == "error" { throw VoiceNoteError.unclear }
                 if event["type"] as? String == "done" { result = event["result"] as? [String: Any] }
             }
-            guard let result, result["needsReview"] as? Bool != true,
-                  result["targetLanguage"] as? String == target,
+            guard let result, result["targetLanguage"] as? String == target,
                   let value = result["translation"] as? String, !value.isEmpty, value.utf16.count <= 20_000 else { throw VoiceNoteError.unclear }
+            needsReview = needsReview || (result["needsReview"] as? Bool == true)
             translated.append(value)
         }
-        return (text, translated.joined(separator: "\n\n"))
+        return (text, translated.joined(separator: "\n\n"), needsReview)
     }
     static func phrases(_ text: String) -> [String] {
         var output: [String] = [], part = ""
