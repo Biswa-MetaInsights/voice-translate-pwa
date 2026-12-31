@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createVoiceNoteHandler, localUploadLimits } from '../lib/voice-note/handler.js';
 import { voiceNoteMime, VOICE_NOTE_MAX_BYTES, VOICE_NOTE_LANGUAGES } from '../lib/voice-note-format.js';
-import { translateVoiceNote } from '../src/voice-note-client.js';
+import { translateVoiceNote, voiceNoteClipboardText } from '../src/voice-note-client.js';
 const ogg = () => { const b = Buffer.alloc(100); b.write('OggS'); b.write('OpusHead', 28); return b; };
 const req = (body = ogg(), headers = {}) => new Request('https://voicetranslator.eu/api/transcribe-audio', { method:'POST', body, duplex:'half', headers: { origin:'https://voicetranslator.eu', 'content-type':'audio/ogg', 'x-voicetranslator-consent':'audio-v1', ...headers } });
 const handler = (transcribe = async () => ({ text:'الموعد يوم الجمعة الساعة العاشرة والنصف' }), extra = {}) => createVoiceNoteHandler({ transcribe, env:{VOICE_NOTE_UPLOAD_ENABLED:'true'}, ...extra });
@@ -128,4 +128,23 @@ test('voice-note transcription avoids provider language hints for every supporte
     assert.equal((await response.json()).sourceLanguage, language);
   }
   assert.equal(calls, languages.length);
+});
+
+
+test('all supported source and target combinations preserve reviewed and unreviewed translation results', async () => {
+  const targets=Object.keys(VOICE_NOTE_LANGUAGES);
+  for(const sourceLanguage of ['auto',...targets]) for(const targetLanguage of targets) {
+    for(const needsReview of [false,true]) {
+      const result=await translateVoiceNote(new Blob([ogg()]),{sourceLanguage,targetLanguage,consent:true,fetchImpl:async()=>Response.json({text:'Synthetic speech fixture'}),translate:async job=>{
+        assert.equal(job.sourceLanguage,sourceLanguage);assert.equal(job.targetLanguage,targetLanguage);assert.equal(job.voiceNote,true);
+        return {translation:'Synthetic translated fixture',needsReview};
+      }});
+      assert.equal(result.translation,'Synthetic translated fixture');assert.equal(result.needsReview,needsReview);
+      assert.deepEqual(result.reviewSections,needsReview?[1]:[]);
+      const copied=voiceNoteClipboardText(result.translation,result.needsReview);
+      assert.ok(copied.endsWith(result.translation));assert.equal(copied.startsWith('DRAFT TRANSLATION'),needsReview);
+    }
+  }
+  assert.equal(voiceNoteClipboardText(' ',true),'');
+  assert.equal(voiceNoteClipboardText(null,false),'');
 });
