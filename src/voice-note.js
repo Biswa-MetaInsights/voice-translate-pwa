@@ -1,4 +1,4 @@
-import { translateVoiceNote, voiceNoteClipboardText } from './voice-note-client.js';
+import { translateVoiceNote, translateVoiceNoteTranscript, voiceNoteClipboardText } from './voice-note-client.js';
 import { voiceNoteMime, VOICE_NOTE_LANGUAGES, VOICE_NOTE_MAX_BYTES } from '../lib/voice-note-format.js';
 import { splitPhrases } from './translation-client.js';
 const el = id => document.getElementById(id);
@@ -6,7 +6,7 @@ const status = text => { el('voiceNoteStatus').textContent = text; };
 const translatedAudio = el('translatedNoteAudio');
 const audioParts = el('noteAudioPart');
 const listenButton = el('playNoteTranslation');
-let audioURLs = [];
+let audioURLs = [], noteResult = null;
 let selectedFile = null, originalURL = '', controller = null, playbackController = null, generation = 0, selectedLanguage = '', translatedText = '', reviewRequired = false;
 for (const [code, name] of Object.entries(VOICE_NOTE_LANGUAGES)) {
   for (const id of ['voiceNoteSource','voiceNoteTarget']) { const o = document.createElement('option'); o.value = code; o.textContent = name; el(id).append(o); }
@@ -31,7 +31,7 @@ function resetPlayback() {
 }
 function invalidate() {
   generation++; controller?.abort(); controller = null; resetPlayback();
-  translatedText = ''; reviewRequired = false; el('noteTranscript').textContent = ''; el('noteTranslation').textContent = ''; el('noteResults').hidden = true;
+  noteResult = null; translatedText = ''; reviewRequired = false; el('noteTranscript').textContent = ''; el('noteTranslation').textContent = ''; el('noteResults').hidden = true;
   el('translationHeading').textContent = 'Translation';
   el('noteTranslationReview').hidden = true; el('noteTranslationReview').textContent = '';
   el('copyNoteTranslation').disabled = true;
@@ -40,6 +40,7 @@ function invalidate() {
 }
 function refresh() {
   el('translateNote').disabled = !selectedFile || !el('voiceNoteConsent').checked || Boolean(controller);
+  el('translateNote').textContent = noteResult?.failedSections.length ? 'Retry missing sections' : 'Translate voice note';
   el('clearNote').disabled = !selectedFile;
 }
 function clearNote(preserveInput = false) {
@@ -68,32 +69,39 @@ el('voiceNoteConsent').addEventListener('change', () => {
 });
 for (const id of ['voiceNoteSource','voiceNoteTarget']) el(id).addEventListener('change', () => { invalidate(); status('Language changed. Tap Translate voice note to translate again.'); });
 el('clearNote').addEventListener('click', clearNote);
-el('cancelNote').addEventListener('click', () => { invalidate(); status('Cancelled. Your selected note is ready to try again.'); });
+el('cancelNote').addEventListener('click', () => {
+  if (noteResult?.failedSections.length) { generation++; controller?.abort(); controller = null; el('cancelNote').hidden = true; refresh(); status('Retry cancelled. Previously translated sections are preserved.'); }
+  else { invalidate(); status('Cancelled. Your selected note is ready to try again.'); }
+});
 el('translateNote').addEventListener('click', async () => {
   if (!selectedFile || !el('voiceNoteConsent').checked) return;
-  invalidate(); const version = generation; controller = new AbortController(); refresh(); el('cancelNote').hidden = false;
+  const previous = noteResult?.failedSections.length ? noteResult : null;
+  if (!previous) invalidate();
+  const version = ++generation; controller = new AbortController(); refresh(); el('cancelNote').hidden = false;
   const sourceLanguage = el('voiceNoteSource').value, targetLanguage = el('voiceNoteTarget').value;
   try {
-    const result = await translateVoiceNote(selectedFile, { sourceLanguage, targetLanguage, consent: true, signal: controller.signal,
+    const options = { sourceLanguage, targetLanguage, consent: true, signal: controller.signal,
       onStage: text => { if (version === generation) status(text); },
       onTranscript: text => { if (version === generation) { el('noteResults').hidden = false; el('noteTranscript').textContent = text; } },
-    });
+    };
+    const result = previous ? await translateVoiceNoteTranscript(previous.transcript, { ...options, previous }) : await translateVoiceNote(selectedFile, options);
     if (version !== generation) return;
+    noteResult = result;
     translatedText = result.translation; selectedLanguage = targetLanguage; reviewRequired = result.needsReview === true;
-    el('noteResults').hidden = false; el('noteTranslation').textContent = translatedText;
+    el('noteResults').hidden = false; el('noteTranslation').textContent = translatedText || 'Translation unavailable. Retry missing sections to try again without uploading the audio.';
     el('translationHeading').textContent = `${reviewRequired ? 'Draft translation' : 'Translation'} · ${VOICE_NOTE_LANGUAGES[targetLanguage]}`;
     const review = el('noteTranslationReview');
     review.hidden = !reviewRequired;
-    review.textContent = reviewRequired ? 'Some speech was unclear (section ' + result.reviewSections.join(', ') + '). This is an unverified draft. Check the original audio, especially names, dates, numbers and instructions.' : '';
+    review.textContent = [result.failedSections.length ? 'Incomplete translation. Missing sections: ' + result.failedSections.join(', ') + '. Retry missing sections.' : '', result.reviewSections.length ? 'Unclear speech in sections: ' + result.reviewSections.join(', ') + '.' : '', reviewRequired ? 'Check the original audio, especially names, dates, numbers and instructions.' : ''].filter(Boolean).join(' ');
     el('copyNoteTranslation').disabled = !translatedText.trim();
     el('copyNoteTranslation').textContent = reviewRequired ? 'Copy draft with warning' : 'Copy translation';
-    listenButton.hidden = reviewRequired;
+    listenButton.hidden = reviewRequired || !translatedText;
     el('resultTitle').focus();
-    status(reviewRequired ? 'Draft translation available. Review the unclear sections before relying on it.' : 'Translation ready. Review the important details against the original voice note.');
+    status(result.failedSections.length ? 'Translation incomplete. Retry missing sections without uploading again.' : reviewRequired ? 'Draft translation available. Review the unclear sections before relying on it.' : 'Translation ready. Review the important details against the original voice note.');
   } catch (error) {
     if (version === generation) {
       status(error.name === 'AbortError' ? 'Processing cancelled. You can try again.' : error.message);
-      if (!el('noteResults').hidden) el('noteTranslation').textContent = 'Translation unavailable. Your original transcript is preserved. Tap Translate voice note to retry.';
+      if (!previous && !el('noteResults').hidden) el('noteTranslation').textContent = 'Translation unavailable. Your original transcript is preserved. Tap Translate voice note to retry.';
     }
   } finally { if (version === generation) { controller = null; el('cancelNote').hidden = true; refresh(); } }
 });
@@ -101,7 +109,13 @@ el('copyNoteTranslation').addEventListener('click', async () => {
   const text = voiceNoteClipboardText(translatedText, reviewRequired);
   if (!text) return;
   try { await navigator.clipboard.writeText(text); status(reviewRequired ? 'Draft translation copied with review warning.' : 'Translation copied.'); }
-  catch { status('Copy is unavailable here. Select and copy the translation text.'); }
+  catch {
+    const field = document.createElement('textarea'); field.value = text; field.readOnly = true;
+    field.setAttribute('aria-label', 'Translation with review warning'); el('noteTranslation').after(field); field.select();
+    let copied = false; try { copied = document.execCommand('copy'); } catch {}
+    if (copied) { field.remove(); status('Translation copied.'); }
+    else { field.addEventListener('blur', () => field.remove(), { once: true }); status('Select and copy the text in the field.'); }
+  }
 });
 async function playPart(index) {
   audioParts.value = String(index);
