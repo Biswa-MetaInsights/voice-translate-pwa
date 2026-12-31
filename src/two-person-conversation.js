@@ -99,7 +99,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   }
 
   async function playTurn(turn, replace) {
-    if (active || handoff || playback) return;
+    if (active || handoff || playback || turn.captureWarning || !turn.parts.length || turn.parts.some(part => part.needsReview || part.failed || !part.translation)) return;
     const playing = { turn, next: replace ? nextSpeaker : 1 - turn.person };
     playback = playing;
     const previousFocus = document.activeElement;
@@ -237,7 +237,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     const message = turn.captureWarning || (hasFailure ? 'Some speech could not be translated.' : needsReview
       ? 'Check this translation. Part of the speech was unclear.' : preview ? 'Live preview' : turn.pending ? 'Translating…' : '');
     updateLine(turn.note, message);
-    turn.replay.hidden = !turn.done || Boolean(turn.pending) || hasFailure || !translated;
+    turn.replay.hidden = !turn.done || Boolean(turn.pending) || hasFailure || needsReview || Boolean(turn.captureWarning) || !translated;
     turn.replay.disabled = Boolean(active || handoff || playback);
     turn.retry.hidden = !hasFailure || Boolean(turn.pending) || !turn.done;
     turn.retry.disabled = Boolean(active || handoff || playback);
@@ -543,7 +543,7 @@ export function setupTwoPersonConversation({ document, languages, status, captur
     get sourceLanguage() { return active?.source.code; },
     get isFinishing() { return finishing; },
     exportTurns: () => turns.filter(turn => turn.done).flatMap(turn => turn.parts
-      .filter(part => part.translation).map(part => ({ source: part.text, translation: part.translation }))),
+      .filter(part => part.translation && !part.needsReview && !part.failed && !turn.captureWarning).map(part => ({ source: part.text, translation: part.translation }))),
     setDraft, addSpeech, finish, close, validatePair, completeTurn
   };
 }
