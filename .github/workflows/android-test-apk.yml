@@ -1,0 +1,61 @@
+name: Android test APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      backend_origin:
+        description: HTTPS test backend origin (optional override of repository variable)
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MOBILE_BACKEND_ORIGIN: ${{ inputs.backend_origin || vars.MOBILE_BACKEND_ORIGIN }}
+      MOBILE_ALLOW_PRODUCTION_BACKEND: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Validate test backend configuration
+        run: node --input-type=module -e "import {validateBackend} from './mobile/src/network.js'; validateBackend(process.env.MOBILE_BACKEND_ORIGIN)"
+      - run: npm ci
+      - run: npm test
+      - run: npm ci
+        working-directory: mobile
+      - run: npm test
+        working-directory: mobile
+      - run: npm run build
+        working-directory: mobile
+      - run: npx cap sync android
+        working-directory: mobile
+      - name: Install Android SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build debug APK
+        working-directory: mobile/android
+        run: bash ./gradlew --no-daemon assembleDebug
+      - name: Package test APK
+        run: |
+          mkdir -p apk-output
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk apk-output/VoiceTranslator-test.apk
+          printf '%s\n' "$GITHUB_SHA" > apk-output/commit.txt
+          (cd apk-output && sha256sum VoiceTranslator-test.apk > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceTranslator-test-APK-${{ github.run_number }}
+          path: apk-output/
+          if-no-files-found: error
+          retention-days: 14
