@@ -1,4 +1,4 @@
-import { translateVoiceNote } from './voice-note-client.js';
+import { translateVoiceNote, voiceNoteClipboardText } from './voice-note-client.js';
 import { voiceNoteMime, VOICE_NOTE_LANGUAGES, VOICE_NOTE_MAX_BYTES } from '../lib/voice-note-format.js';
 import { splitPhrases } from './translation-client.js';
 const el = id => document.getElementById(id);
@@ -35,6 +35,7 @@ function invalidate() {
   el('translationHeading').textContent = 'Translation';
   el('noteTranslationReview').hidden = true; el('noteTranslationReview').textContent = '';
   el('copyNoteTranslation').disabled = true;
+  el('copyNoteTranslation').textContent = 'Copy translation';
   el('cancelNote').hidden = true; refresh();
 }
 function refresh() {
@@ -84,7 +85,8 @@ el('translateNote').addEventListener('click', async () => {
     const review = el('noteTranslationReview');
     review.hidden = !reviewRequired;
     review.textContent = reviewRequired ? 'Some speech was unclear (section ' + result.reviewSections.join(', ') + '). This is an unverified draft. Check the original audio, especially names, dates, numbers and instructions.' : '';
-    el('copyNoteTranslation').disabled = reviewRequired;
+    el('copyNoteTranslation').disabled = !translatedText.trim();
+    el('copyNoteTranslation').textContent = reviewRequired ? 'Copy draft with warning' : 'Copy translation';
     listenButton.hidden = reviewRequired;
     el('resultTitle').focus();
     status(reviewRequired ? 'Draft translation available. Review the unclear sections before relying on it.' : 'Translation ready. Review the important details against the original voice note.');
@@ -96,8 +98,9 @@ el('translateNote').addEventListener('click', async () => {
   } finally { if (version === generation) { controller = null; el('cancelNote').hidden = true; refresh(); } }
 });
 el('copyNoteTranslation').addEventListener('click', async () => {
-  if (reviewRequired || !translatedText) return;
-  try { await navigator.clipboard.writeText(translatedText); status('Translation copied.'); }
+  const text = voiceNoteClipboardText(translatedText, reviewRequired);
+  if (!text) return;
+  try { await navigator.clipboard.writeText(text); status(reviewRequired ? 'Draft translation copied with review warning.' : 'Translation copied.'); }
   catch { status('Copy is unavailable here. Select and copy the translation text.'); }
 });
 async function playPart(index) {
