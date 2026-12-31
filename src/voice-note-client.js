@@ -41,7 +41,8 @@ export async function translateVoiceNoteTranscript(transcript, { sourceLanguage,
       sections.push({ translation: translated.translation.trim(), needsReview: translated.needsReview === true });
     } catch (error) {
       signal?.throwIfAborted();
-      if (error?.name === 'AbortError') throw error;
+      // The request helper also uses AbortError for its own timeout. Only the user's signal cancels the note.
+      // A timed-out section remains recoverable, like other section failures.
       sections.push({ translation: '', failed: true });
     }
   }
