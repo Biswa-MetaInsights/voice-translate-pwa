@@ -690,7 +690,7 @@ function queueFinalTranslation(phrase,{speak=true}={}){
 document.getElementById('retryTranslation').onclick=()=>resetTranslationPipeline(true);
 
 function mp3Turns(){
-  return audioSourceMode==='conversation'?conversation.exportTurns():conversationTurns;
+  return audioSourceMode==='conversation'?conversation.exportTurns():conversationTurns.filter(turn=>!turn.needsReview&&turn.translation);
 }
 
 function updateMp3Availability(){
