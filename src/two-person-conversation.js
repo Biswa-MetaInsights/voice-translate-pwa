@@ -542,8 +542,8 @@ export function setupTwoPersonConversation({ document, languages, status, captur
   return {
     get sourceLanguage() { return active?.source.code; },
     get isFinishing() { return finishing; },
-    exportTurns: () => turns.filter(turn => turn.done).flatMap(turn => turn.parts
-      .filter(part => part.translation && !part.needsReview && !part.failed && !turn.captureWarning).map(part => ({ source: part.text, translation: part.translation }))),
+    exportTurns: ({ verifiedOnly = false } = {}) => turns.filter(turn => turn.done).flatMap(turn => turn.parts
+      .filter(part => part.translation && (!verifiedOnly || (!part.needsReview && !part.failed && !turn.captureWarning))).map(part => ({ source: part.text, translation: part.translation }))),
     setDraft, addSpeech, finish, close, validatePair, completeTurn
   };
 }
