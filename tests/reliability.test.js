@@ -826,6 +826,7 @@ test('conversation microphone interruption retries same speaker without removing
   run("conversation.addSpeech('Earlier phrase');reportMicrophoneFailure('device')");
   await tick();await tick();
   assert.equal(run('conversation.exportTurns()[0].source'),'Earlier phrase');
+  assert.equal(run('conversation.exportTurns({verifiedOnly:true}).length'),0);
   assert.match(first.textContent,/Retry microphone/);
   assert.match(doc.getElementById('status').textContent,/temporarily unavailable/);
   first.onclick();
