@@ -33,3 +33,9 @@ export async function translateVoiceNote(file, { sourceLanguage = 'ar-SA', targe
   signal?.throwIfAborted();
   return { transcript: result.text, translation: translations.join('\n\n'), targetLanguage, needsReview: reviewSections.length > 0, reviewSections };
 }
+
+// Keep the review warning attached when a user copies a draft into another app.
+export function voiceNoteClipboardText(translation, needsReview = false) {
+  if (typeof translation !== 'string' || !translation.trim()) return '';
+  return needsReview ? 'DRAFT TRANSLATION — REVIEW REQUIRED. Check unclear speech, names, dates, numbers and instructions against the original audio.\n\n' + translation : translation;
+}
