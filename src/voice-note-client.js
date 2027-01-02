@@ -20,18 +20,37 @@ export async function translateVoiceNote(file, { sourceLanguage = 'ar-SA', targe
   } finally { clearTimeout(timer); }
   signal?.throwIfAborted(); onTranscript(result.text);
   onStage('Translating the voice note…');
-  const translations = [];
-  const reviewSections = [];
-  for (const text of splitPhrases(result.text, 2400)) {
+  return translateVoiceNoteTranscript(result.text, { sourceLanguage, targetLanguage, signal, onStage, fetchImpl, translate });
+}
+
+export async function translateVoiceNoteTranscript(transcript, { sourceLanguage, targetLanguage, signal, onStage = () => {}, fetchImpl = fetch, translate = requestTranslation, previous } = {}) {
+  if (typeof transcript !== 'string' || !transcript.trim() || transcript.length > 12_000) throw new Error('No clear speech was returned.');
+  if (!Object.hasOwn(VOICE_NOTE_LANGUAGES, targetLanguage) || (sourceLanguage !== 'auto' && !Object.hasOwn(VOICE_NOTE_LANGUAGES, sourceLanguage))) throw new Error('Choose a supported language.');
+  const chunks = splitPhrases(transcript, 2400);
+  const reusable = previous?.transcript === transcript && previous?.sourceLanguage === sourceLanguage && previous?.targetLanguage === targetLanguage;
+  const sections = [];
+  for (const [index, text] of chunks.entries()) {
     signal?.throwIfAborted();
-    const translated = await translate({ text, sourceLanguage, targetLanguage, quality: 'accurate', context: [], voiceNote: true }, { signal, fetchImpl });
-    signal?.throwIfAborted();
-    if (typeof translated.translation !== 'string' || !translated.translation.trim()) throw new Error('No translation was returned. The original transcript is available; please retry.');
-    if (translated.needsReview === true) reviewSections.push(translations.length + 1);
-    translations.push(translated.translation.trim());
+    onStage('Translating section ' + (index + 1) + ' of ' + chunks.length + '…');
+    const saved = reusable ? previous.sections?.[index] : null;
+    if (saved?.translation && !saved.failed) { sections.push(saved); continue; }
+    try {
+      const translated = await translate({ text, sourceLanguage, targetLanguage, quality: 'accurate', context: chunks.slice(Math.max(0,index-3),index).map(value=>value.slice(-600)), voiceNote: true }, { signal, fetchImpl });
+      signal?.throwIfAborted();
+      if (typeof translated.translation !== 'string' || !translated.translation.trim()) throw new Error('Empty translation');
+      sections.push({ translation: translated.translation.trim(), needsReview: translated.needsReview === true });
+    } catch (error) {
+      signal?.throwIfAborted();
+      // The request helper also uses AbortError for its own timeout. Only the user's signal cancels the note.
+      // A timed-out section remains recoverable, like other section failures.
+      sections.push({ translation: '', failed: true });
+    }
   }
   signal?.throwIfAborted();
-  return { transcript: result.text, translation: translations.join('\n\n'), targetLanguage, needsReview: reviewSections.length > 0, reviewSections };
+  const failedSections = sections.flatMap((section,index)=>section.failed?[index+1]:[]);
+  const reviewSections = sections.flatMap((section,index)=>section.needsReview?[index+1]:[]);
+  const translation = sections.some(section=>section.translation) ? sections.map((section,index)=>section.translation || '[Section '+(index+1)+' not translated]').join('\n\n') : '';
+  return { transcript, sourceLanguage, targetLanguage, sections, translation, failedSections, reviewSections, needsReview: reviewSections.length > 0 || failedSections.length > 0 };
 }
 
 // Keep the review warning attached when a user copies a draft into another app.

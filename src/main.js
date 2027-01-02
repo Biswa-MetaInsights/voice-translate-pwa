@@ -607,7 +607,7 @@ const finalTranslations=new OrderedTranslationQueue({
   },
   onCommit:({job,result,error})=>{
     translatedInterim='';
-    conversationTurns.push({source:job.text,translation:error?'':result.translation});
+    conversationTurns.push({source:job.text,translation:error||result.needsReview?'':result.translation,needsReview:Boolean(result?.needsReview)});
     updateMp3Availability();
     if(error){
       translationFailures=true;
@@ -621,7 +621,7 @@ const finalTranslations=new OrderedTranslationQueue({
         showDetectedLanguage(result.detectedLanguage);
       }
       translationState.textContent=(result.needsReview?'Check unclear phrase · ':'Live · ')+result.endToEndMs+'ms after transcript';
-      if(liveVoiceEnabled&&job.voiceGeneration===liveVoiceGeneration)speakText(result.translation);
+      if(!result.needsReview&&liveVoiceEnabled&&job.voiceGeneration===liveVoiceGeneration)speakText(result.translation);
     }
     showTranslatedText();
   }
@@ -647,7 +647,7 @@ function scheduleTranslation(text){
   if(!previewText||pendingTranslations||previewText===lastInterimText||translateTimer!==null||translateController)return;
   // Keep the first timer while words arrive and translate the newest snapshot.
   // Prioritize the first readable preview; bound subsequent calls to leave room for final phrases.
-  const untilReady=Math.max(0,(lowLatencyEnabled?1200:650)-(Date.now()-lastPreviewAt));
+  const untilReady=Math.max(0,(lowLatencyEnabled?450:650)-(Date.now()-lastPreviewAt));
   translateTimer=setTimeout(()=>{
     translateTimer=null;
     translateText(previewText);
@@ -690,7 +690,7 @@ function queueFinalTranslation(phrase,{speak=true}={}){
 document.getElementById('retryTranslation').onclick=()=>resetTranslationPipeline(true);
 
 function mp3Turns(){
-  return audioSourceMode==='conversation'?conversation.exportTurns():conversationTurns;
+  return audioSourceMode==='conversation'?conversation.exportTurns({verifiedOnly:true}):conversationTurns.filter(turn=>!turn.needsReview&&turn.translation);
 }
 
 function updateMp3Availability(){
@@ -982,7 +982,9 @@ function scheduleReconnect(){
     return;
   }
   if(reconnectAttempts>=MAX_RECONNECTS){
-    void cleanupAudio();
+    const fallbackSession=transcriptionSession;
+    void cleanupAudio().then(()=>{
+    if(!wantsListening||fallbackSession!==transcriptionSession||conversation.isFinishing)return;
     if(startBrowserFallback())return;
     wantsListening=false;
     mic.classList.remove('listening');mic.textContent='🎤';mic.setAttribute('aria-label','Start listening');
@@ -992,6 +994,7 @@ function scheduleReconnect(){
       :conversation.sourceLanguage?'Speech connection failed. Tap a speaker to try again.'
       :'Speech connection failed. Tap the microphone to try again.';
     failConversationCapture();
+    });
     return;
   }
   reconnectAttempts+=1;

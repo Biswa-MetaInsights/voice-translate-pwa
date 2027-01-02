@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createVoiceNoteHandler, localUploadLimits } from '../lib/voice-note/handler.js';
 import { voiceNoteMime, VOICE_NOTE_MAX_BYTES, VOICE_NOTE_LANGUAGES } from '../lib/voice-note-format.js';
-import { translateVoiceNote, voiceNoteClipboardText } from '../src/voice-note-client.js';
+import { translateVoiceNote, translateVoiceNoteTranscript, voiceNoteClipboardText } from '../src/voice-note-client.js';
 const ogg = () => { const b = Buffer.alloc(100); b.write('OggS'); b.write('OpusHead', 28); return b; };
 const req = (body = ogg(), headers = {}) => new Request('https://voicetranslator.eu/api/transcribe-audio', { method:'POST', body, duplex:'half', headers: { origin:'https://voicetranslator.eu', 'content-type':'audio/ogg', 'x-voicetranslator-consent':'audio-v1', ...headers } });
 const handler = (transcribe = async () => ({ text:'الموعد يوم الجمعة الساعة العاشرة والنصف' }), extra = {}) => createVoiceNoteHandler({ transcribe, env:{VOICE_NOTE_UPLOAD_ENABLED:'true'}, ...extra });
@@ -82,8 +82,9 @@ test('one uncertain chunk preserves all translated chunks and identifies review 
   const result=await translateVoiceNote(new Blob([ogg()]),{sourceLanguage:'ml-IN',targetLanguage:'en-US',consent:true,fetchImpl:async()=>Response.json({text:transcript}),translate:async()=>({translation:'Section '+(++count),needsReview:count===2})});
   assert.ok(count>2);assert.equal(result.translation.split('\n\n').length,count);assert.deepEqual(result.reviewSections,[2]);
 });
-test('blank model result remains a genuine error even if marked for review', async () => {
-  await assert.rejects(translateVoiceNote(new Blob([ogg()]),{consent:true,fetchImpl:async()=>Response.json({text:'sample speech'}),translate:async()=>({translation:' ',needsReview:true})}),/No translation was returned/);
+test('blank model result is a failed section, never a successful translation', async () => {
+  const result=await translateVoiceNote(new Blob([ogg()]),{consent:true,fetchImpl:async()=>Response.json({text:'sample speech'}),translate:async()=>({translation:' ',needsReview:true})});
+  assert.equal(result.translation,'');assert.deepEqual(result.failedSections,[1]);assert.equal(result.needsReview,true);
 });
 test('cancelling after transcription prevents the subsequent translation call', async () => {
   const c=new AbortController();let translated=false;
@@ -95,10 +96,18 @@ test('long transcript is translated in complete chunks and any failure yields no
   const output=await translateVoiceNote(new Blob([ogg()]),{consent:true,fetchImpl:async()=>Response.json({text:transcript}),translate:async p=>{chunks.push(p.text);return {translation:'Friday 10:30'};}});
   assert.ok(chunks.length>1);assert.equal(chunks.join(' ').replace(/\s+/g,' ').trim(),transcript.trim());assert.match(output.translation,/10:30/);
 });
-test('a failed later translation chunk does not return an apparently complete translation',async()=>{
-  let count=0;let value;
-  try{value=await translateVoiceNote(new Blob([ogg()]),{consent:true,fetchImpl:async()=>Response.json({text:'Arabic phrase '.repeat(300)}),translate:async()=>{if(++count===2)throw new Error('failed chunk');return {translation:'partial'};}});}catch(error){assert.match(error.message,/failed chunk/);}
-  assert.equal(count,2);assert.equal(value,undefined);
+test('failed later chunk preserves earlier output; retry only failed section without upload',async()=>{
+  let count=0, uploads=0;
+  const options={sourceLanguage:'ar-SA',targetLanguage:'en-US',consent:true,fetchImpl:async()=>{uploads++;return Response.json({text:'Arabic phrase '.repeat(300)});},translate:async job=>{if(++count===2)throw new DOMException('timeout','AbortError');return {translation:'first section'};}};
+  const first=await translateVoiceNote(new Blob([ogg()]),options);
+  assert.deepEqual(first.failedSections,[2]);assert.equal(first.needsReview,true);assert.match(first.translation,/first section/);assert.match(first.translation,/Section 2 not translated/);
+  let retried=0;
+  const result=await translateVoiceNoteTranscript(first.transcript,{...options,previous:first,translate:async job=>{retried++;assert.ok(job.context.length);return {translation:'recovered section'};}});
+  assert.equal(uploads,1);assert.equal(retried,1);assert.deepEqual(result.failedSections,[]);assert.equal(result.needsReview,false);assert.equal(result.translation,'first section\n\nrecovered section');
+});
+test('user cancellation during section translation never returns partial success',async()=>{
+  const controller=new AbortController();
+  await assert.rejects(translateVoiceNoteTranscript('test phrase',{sourceLanguage:'auto',targetLanguage:'en-US',signal:controller.signal,translate:async()=>{controller.abort();throw new DOMException('cancelled','AbortError');}}),{name:'AbortError'});
 });
 
 test('privacy referrer policy may omit Origin on a genuine same-origin browser upload',async()=>{
